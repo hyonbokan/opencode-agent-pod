@@ -5,6 +5,7 @@ paths (retry, health timeout) are covered too."""
 
 from __future__ import annotations
 
+import json
 import stat
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from agent.opencode import server as server_module
 from agent.opencode.server import OpencodeServer
 
 # A fake ``opencode``: on ``serve`` it reads --port from argv and behaves per FAKE_MODE — bind and
@@ -65,7 +67,7 @@ def _fake_env(dir_path: Path, mode: str) -> dict[str, str]:
     script = dir_path / "opencode"
     script.write_text(f"#!{sys.executable}\n{_FAKE}\n")
     script.chmod(script.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-    return {"PATH": f"{dir_path}:/usr/bin:/bin", "FAKE_MODE": mode}
+    return {"PATH": f"{dir_path}:/usr/bin:/bin", "FAKE_MODE": mode, "HOME": str(dir_path / "home")}
 
 
 @pytest.mark.asyncio
@@ -110,3 +112,22 @@ async def test_start_times_out_when_never_healthy(tmp_path):
     with pytest.raises(RuntimeError, match="failed to start"):
         await server.start(attempts=1)
     await server.stop()  # reap the hung fake
+
+
+def test_daemon_env_lifts_the_per_step_output_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "_OUTPUT_TOKEN_MAX", 64000)
+    server = OpencodeServer(str(tmp_path), env=_fake_env(tmp_path, "healthy"))
+    assert server._env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] == "64000"
+
+
+def test_output_cap_defaults_to_128k():
+    assert server_module._OUTPUT_TOKEN_MAX == 128000
+
+
+@pytest.mark.asyncio
+async def test_start_marks_the_plugin_installed_before_launch(tmp_path):
+    env = _fake_env(tmp_path, "healthy")
+    async with OpencodeServer(str(tmp_path), env=env, startup_timeout=10.0):
+        pass
+    lock = json.loads((Path(env["HOME"]) / ".config/opencode/package-lock.json").read_text())
+    assert lock["packages"][""]["dependencies"] == {"@opencode-ai/plugin": "*"}

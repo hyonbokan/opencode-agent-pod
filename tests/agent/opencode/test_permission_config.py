@@ -45,7 +45,7 @@ def _edit_action(edit_map: dict[str, str], path: str) -> str:
 
 def test_default_confines_writes_and_denies_destructive_bash(git_root):
     cfg = permission_config(PermissionSpec(), _ALL, git_root)
-    assert cfg["external_directory"] == "deny"
+    assert cfg["external_directory"]["*"] == "deny"
     assert cfg["bash"]["*"] == "allow"
     for glob in BLOCKED_BASH_GLOBS:
         assert cfg["bash"][glob] == "deny"
@@ -233,3 +233,24 @@ def test_write_allow_treats_invalid_git_dir_as_non_git(tmp_path):
     assert f"{prefix}/out/**" in edit
     assert "out/**" not in edit
     assert _edit_action(edit, f"{prefix}/out/a.md") == "allow"
+
+
+def test_shell_runs_may_read_opencode_saved_tool_output(git_root, monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    rules = permission_config(PermissionSpec(), ["Read", "Bash"], git_root)["external_directory"]
+    saved = str(tmp_path / "data/opencode/tool-output/tool_abc123")
+    assert _edit_action(rules, saved) == "allow"
+    assert _edit_action(rules, "/etc/passwd") == "deny"
+    assert _edit_action(rules, str(tmp_path / "data/opencode/opencode.db")) == "deny"
+    assert list(rules) == ["*", str(tmp_path / "data/opencode/tool-output/*")]  # deny first
+
+
+def test_tool_output_dir_defaults_under_home(git_root, monkeypatch):
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    rules = permission_config(PermissionSpec(), ["Bash"], git_root)["external_directory"]
+    assert str(Path.home() / ".local/share/opencode/tool-output/*") in rules
+
+
+def test_runs_without_a_shell_keep_the_blanket_external_deny(git_root):
+    cfg = permission_config(PermissionSpec(), ["Read", "Glob", "Grep"], git_root)
+    assert cfg["external_directory"] == "deny"

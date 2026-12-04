@@ -16,7 +16,7 @@ import pytest
 from pod import workspace as workspace_mod
 from pod.schema import Workspace
 from pod.settings import PodSettings, load_settings
-from pod.workspace import WorkspaceError, staged_workspace, supported_scheme
+from pod.workspace import WorkspaceError, reap_workspace, stage_workspace, supported_scheme
 
 
 def test_supported_scheme_accepts_local_and_remote():
@@ -30,11 +30,12 @@ def test_supported_scheme_accepts_local_and_remote():
 
 @pytest.mark.asyncio
 async def test_toolless_run_gets_an_empty_ephemeral_dir_that_is_reaped():
-    async with staged_workspace(None) as cwd:
-        path = Path(cwd)
-        assert path.is_dir()
-        assert not any(path.iterdir())  # empty, since no source
-    assert not path.exists()  # reaped on exit
+    cwd = await stage_workspace(None)
+    path = Path(cwd)
+    assert path.is_dir()
+    assert not any(path.iterdir())  # empty, since no source
+    await reap_workspace(cwd)
+    assert not path.exists()
 
 
 @pytest.mark.asyncio
@@ -45,19 +46,20 @@ async def test_local_dir_source_is_staged_then_reaped(tmp_path: Path):
     (source / "sub").mkdir()
     (source / "sub" / "more.txt").write_text("nested")
 
-    async with staged_workspace(Workspace(source=source.as_uri())) as cwd:
-        staged = Path(cwd)
-        assert (staged / "data.txt").read_text() == "payload"
-        assert (staged / "sub" / "more.txt").read_text() == "nested"
-        # The staged copy is independent of the source (writes here never touch the caller's storage).
-        assert staged != source
+    cwd = await stage_workspace(Workspace(source=source.as_uri()))
+    staged = Path(cwd)
+    assert (staged / "data.txt").read_text() == "payload"
+    assert (staged / "sub" / "more.txt").read_text() == "nested"
+    # The staged copy is independent of the source (writes here never touch the caller's storage).
+    assert staged != source
+    await reap_workspace(cwd)
     assert not staged.exists()
 
 
 @pytest.mark.asyncio
 async def test_missing_local_source_raises_and_still_reaps(tmp_path: Path, monkeypatch):
-    # Staging fails in __aenter__ (before the dir is yielded), so capture the temp dir at creation to
-    # prove the finally still reaped it.
+    # Staging fails before the dir is returned, so capture the temp dir at creation to prove it was
+    # still reaped.
     created: list[str] = []
     real_mkdtemp = workspace_mod.tempfile.mkdtemp
 
@@ -70,16 +72,14 @@ async def test_missing_local_source_raises_and_still_reaps(tmp_path: Path, monke
 
     missing = tmp_path / "nope"
     with pytest.raises(WorkspaceError, match="does not exist"):
-        async with staged_workspace(Workspace(source=missing.as_uri())):
-            pass
+        await stage_workspace(Workspace(source=missing.as_uri()))
     assert created and not Path(created[0]).exists()  # the temp dir was reaped despite the failure
 
 
 @pytest.mark.asyncio
 async def test_unsupported_scheme_raises():
     with pytest.raises(WorkspaceError, match="unsupported workspace scheme"):
-        async with staged_workspace(Workspace(source="s3://bucket/key")):
-            pass
+        await stage_workspace(Workspace(source="s3://bucket/key"))
 
 
 # --- remote (https/http) staging -------------------------------------------------------------
@@ -124,10 +124,11 @@ async def test_remote_tar_archive_is_pulled_extracted_and_reaped(file_server):
     serve_dir, base = file_server
     _make_tar(serve_dir / "ws.tar.gz", {"data.txt": "payload", "sub/more.txt": "nested"})
 
-    async with staged_workspace(Workspace(source=f"{base}/ws.tar.gz")) as cwd:
-        staged = Path(cwd)
-        assert (staged / "data.txt").read_text() == "payload"
-        assert (staged / "sub" / "more.txt").read_text() == "nested"
+    cwd = await stage_workspace(Workspace(source=f"{base}/ws.tar.gz"))
+    staged = Path(cwd)
+    assert (staged / "data.txt").read_text() == "payload"
+    assert (staged / "sub" / "more.txt").read_text() == "nested"
+    await reap_workspace(cwd)
     assert not staged.exists()
 
 
@@ -136,8 +137,9 @@ async def test_remote_single_file_is_placed_under_its_url_name(file_server):
     serve_dir, base = file_server
     (serve_dir / "notes.txt").write_text("just one file")
 
-    async with staged_workspace(Workspace(source=f"{base}/notes.txt")) as cwd:
-        assert (Path(cwd) / "notes.txt").read_text() == "just one file"
+    cwd = await stage_workspace(Workspace(source=f"{base}/notes.txt"))
+    assert (Path(cwd) / "notes.txt").read_text() == "just one file"
+    await reap_workspace(cwd)
 
 
 @pytest.mark.asyncio
@@ -146,8 +148,7 @@ async def test_remote_tar_with_path_traversal_member_is_rejected(file_server):
     _make_tar(serve_dir / "evil.tar.gz", {"../escape.txt": "pwned"})
 
     with pytest.raises(WorkspaceError, match="unsafe tar member"):
-        async with staged_workspace(Workspace(source=f"{base}/evil.tar.gz")):
-            pass
+        await stage_workspace(Workspace(source=f"{base}/evil.tar.gz"))
 
 
 @pytest.mark.asyncio
@@ -156,10 +157,9 @@ async def test_remote_download_over_size_cap_is_rejected(file_server):
     (serve_dir / "big.bin").write_bytes(b"x" * 4096)
 
     with pytest.raises(WorkspaceError, match="size cap"):
-        async with staged_workspace(
+        await stage_workspace(
             Workspace(source=f"{base}/big.bin"), _settings(workspace_max_bytes=1024)
-        ):
-            pass
+        )
 
 
 @pytest.mark.asyncio
@@ -168,36 +168,30 @@ async def test_remote_archive_expanding_over_cap_is_rejected(file_server):
     _make_tar(serve_dir / "bomb.tar.gz", {"big.txt": "y" * 8192})  # compresses small, expands large
 
     with pytest.raises(WorkspaceError, match="expands beyond"):
-        async with staged_workspace(
+        await stage_workspace(
             Workspace(source=f"{base}/bomb.tar.gz"), _settings(workspace_max_bytes=1024)
-        ):
-            pass
+        )
 
 
 @pytest.mark.asyncio
 async def test_plaintext_http_to_non_loopback_host_is_rejected():
     # Fails validation before any network call (the scheme/host check runs first).
     with pytest.raises(WorkspaceError, match="loopback"):
-        async with staged_workspace(Workspace(source="http://storage.example.com/ws.tar.gz")):
-            pass
+        await stage_workspace(Workspace(source="http://storage.example.com/ws.tar.gz"))
 
 
 @pytest.mark.asyncio
 async def test_link_local_metadata_host_is_rejected():
     # 169.254.169.254 is the cloud metadata endpoint; must never be fetched.
     with pytest.raises(WorkspaceError, match="link-local"):
-        async with staged_workspace(Workspace(source="https://169.254.169.254/latest/meta-data")):
-            pass
+        await stage_workspace(Workspace(source="https://169.254.169.254/latest/meta-data"))
 
 
 @pytest.mark.asyncio
 async def test_host_outside_allowlist_is_rejected():
     settings = _settings(workspace_host_allowlist=("storage.internal",))
     with pytest.raises(WorkspaceError, match="not in AGENT_POD_WORKSPACE_HOST_ALLOWLIST"):
-        async with staged_workspace(
-            Workspace(source="https://other.example.com/ws.tar.gz"), settings
-        ):
-            pass
+        await stage_workspace(Workspace(source="https://other.example.com/ws.tar.gz"), settings)
 
 
 @pytest.mark.asyncio
@@ -215,8 +209,9 @@ async def test_tls_verify_setting_reaches_the_http_client(file_server, monkeypat
 
     monkeypatch.setattr(workspace_mod.httpx, "AsyncClient", spy)
 
-    async with staged_workspace(
+    cwd = await stage_workspace(
         Workspace(source=f"{base}/notes.txt"), _settings(workspace_tls_verify=False)
-    ) as cwd:
-        assert (Path(cwd) / "notes.txt").read_text() == "x"
+    )
+    assert (Path(cwd) / "notes.txt").read_text() == "x"
+    await reap_workspace(cwd)
     assert seen["verify"] is False

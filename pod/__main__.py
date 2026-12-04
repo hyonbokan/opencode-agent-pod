@@ -7,19 +7,11 @@ from pathlib import Path
 
 import uvicorn
 
-from pod.app import create_app
-from pod.settings import load_settings
+_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 
-def _load_dotenv() -> None:
-    """Populate the environment from a local ``.env`` next to the project root.
-
-    Only fills variables that are not already set, so real environment values (a
-    container's ``-e``/``--env-file``, a secret manager) always win and a missing
-    ``.env`` is a silent no-op. This is what lets ``python -m pod`` pick up the
-    bearer token and provider keys locally without exporting them by hand.
-    """
-    env_path = Path(__file__).resolve().parent.parent / ".env"
+def _load_dotenv(env_path: Path = _ENV_PATH) -> None:
+    """Fill unset environment variables from a local ``.env``; a missing file is a no-op."""
     if not env_path.exists():
         return
     for raw in env_path.read_text().splitlines():
@@ -32,6 +24,10 @@ def _load_dotenv() -> None:
 
 def main() -> None:
     _load_dotenv()
+    # Imported only after .env is loaded: the engine reads some settings at import time.
+    from pod.app import create_app
+    from pod.settings import load_settings
+
     settings = load_settings()
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
 

@@ -46,8 +46,8 @@ async def run_events(request: RunRequest, settings: PodSettings) -> AsyncGenerat
         cwd = await stage_workspace(request.workspace, settings)
     except WorkspaceError as e:
         logger.warning("workspace staging failed: %s", e)
-        result = OpencodeResult(text=str(e), is_error=True, subtype=RunSubtype.ERROR)
-        yield _sse("cost", {"total_cost_usd": None, "duration_ms": None})
+        result = OpencodeResult(text="", is_error=True, error=str(e), subtype=RunSubtype.ERROR)
+        yield _sse("cost", {"total_cost_usd": None, "duration_ms": None, "usage": None})
         yield _sse("done", _result_payload(result))
         return
 
@@ -83,7 +83,7 @@ async def run_events(request: RunRequest, settings: PodSettings) -> AsyncGenerat
     finally:
         _spawn_cleanup(cwd, task)
 
-    yield _sse("cost", {"total_cost_usd": result.total_cost_usd, "duration_ms": result.duration_ms})
+    yield _sse("cost", _cost_payload(result))
     yield _sse("done", _result_payload(result))
 
 
@@ -102,7 +102,11 @@ def build_runner(request: RunRequest, settings: PodSettings) -> OpencodeRunner:
         max_turns=settings.max_turns,
         session_timeout=settings.session_timeout,
         max_budget_usd=resolve_budget(request.max_budget_usd, settings),
-        reasoning_effort=request.reasoning_effort or ReasoningEffort.MEDIUM,
+        reasoning_effort=(
+            request.reasoning_effort
+            if request.reasoning_effort is not None
+            else ReasoningEffort.MEDIUM
+        ),
         wrap_up=request.wrap_up,
     )
 
@@ -145,6 +149,15 @@ async def _cleanup_run(cwd: str, task: asyncio.Task) -> None:
     with contextlib.suppress(Exception):
         await stop_opencode_daemon(cwd)
     await reap_workspace(cwd)
+
+
+def _cost_payload(result: OpencodeResult) -> dict:
+    """The ``cost`` event: spend, wall-clock and token usage of the finished run."""
+    return {
+        "total_cost_usd": result.total_cost_usd,
+        "duration_ms": result.duration_ms,
+        "usage": result.usage.model_dump() if result.usage is not None else None,
+    }
 
 
 def _result_payload(result: OpencodeResult) -> dict:

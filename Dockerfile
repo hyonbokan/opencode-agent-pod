@@ -4,7 +4,7 @@
 FROM python:3.12-slim
 
 # Pinned opencode version. Bump deliberately, then re-verify a real run before shipping.
-ARG OPENCODE_VERSION=1.19.3
+ARG OPENCODE_VERSION=1.19.6
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -24,6 +24,12 @@ RUN apt-get update \
     && apt-get autoremove -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# A snapshot of opencode's model catalog, so a fresh pod knows every model and its reasoning levels
+# before opencode's own first fetch. opencode reads only this file while OPENCODE_MODELS_PATH is set,
+# so a model released after the build needs a rebuild.
+ADD --chmod=644 https://models.opencode.ai/api.json /opt/opencode/models.json
+ENV OPENCODE_MODELS_PATH=/opt/opencode/models.json
 
 WORKDIR /app
 

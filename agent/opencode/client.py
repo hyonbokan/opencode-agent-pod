@@ -336,12 +336,14 @@ def _cut_short_result(
         parsed=ParsedRun(
             error=error,
             cost_usd=watcher.cost if watcher.saw_steps else None,
-            num_turns=watcher.turns,
+            usage=watcher.usage,
+            num_turns=watcher.turns if watcher.saw_steps else None,
         ),
         returncode=returncode,
         duration_ms=duration_ms,
         end=end,
         subagent_cost_usd=watcher.subagent_cost,
+        subagent_usage=watcher.subagent_usage,
         session_id=session_id,
         wrap_up_reason=watcher.wrap_up_reason,
     )
@@ -398,6 +400,8 @@ def _to_driver_result(
         text=text,
         structured=info.get("structured"),
         cost_usd=cost,
+        # Only the live stream gives every step's tokens; with no step seen they stay unknown.
+        usage=watcher.usage,
         num_turns=turns,
         error=json.dumps(error)[:500] if error else None,
         finish=finish if isinstance(finish, str) else None,
@@ -410,6 +414,7 @@ def _to_driver_result(
         duration_ms=duration_ms,
         end=_session_end(watcher),
         subagent_cost_usd=watcher.subagent_cost,
+        subagent_usage=watcher.subagent_usage,
         session_id=session_id,
         wrap_up_reason=watcher.wrap_up_reason,
     )

@@ -1,6 +1,12 @@
-"""Known model ids per provider, for resolving a bare model id to its provider."""
+"""Known model ids per provider, for resolving a bare model id to its provider, and the reasoning
+levels opencode's model catalog lists for a model."""
 
+import json
+import os
+import re
 from enum import StrEnum
+from pathlib import Path
+from typing import Any
 
 
 class Provider(StrEnum):
@@ -49,6 +55,9 @@ class AnthropicModels:
     CLAUDE_OPUS_4_7 = "claude-opus-4-7"
     CLAUDE_OPUS_4_8 = "claude-opus-4-8"
     CLAUDE_SONNET_5 = "claude-sonnet-5"
+    CLAUDE_HAIKU_5_5 = "claude-haiku-5-5"
+    CLAUDE_SONNET_5_5 = "claude-sonnet-5-5"
+    CLAUDE_OPUS_5_5 = "claude-opus-5-5"
 
 
 # https://ai.google.dev/gemini-api/docs/models
@@ -90,18 +99,83 @@ SUPPORTED_MODELS: dict[Provider, list[str]] = {
 }
 
 
+# Bare-id prefixes of each provider's model families, for ids not listed above.
+_PROVIDER_PREFIXES: tuple[tuple[re.Pattern[str], Provider], ...] = (
+    (re.compile(r"^claude-"), Provider.ANTHROPIC),
+    (re.compile(r"^(gpt-|o\d)"), Provider.OPENAI),
+    (re.compile(r"^gemini-"), Provider.GEMINI),
+    (re.compile(r"^grok-"), Provider.GROK),
+)
+
+
 def get_provider_for_model(model: str) -> Provider | None:
-    """Get the provider for a specific model."""
+    """The provider owning a bare model id, by the known list then by family prefix; None if neither."""
     for provider, models in SUPPORTED_MODELS.items():
         if model in models:
             return provider
-    return None
+    return next((provider for prefix, provider in _PROVIDER_PREFIXES if prefix.match(model)), None)
 
 
-def supports_xhigh_effort(model: str) -> bool:
-    """Whether an OpenAI model accepts the custom ``xhigh`` reasoning effort; others cap at ``high``.
+class ModelCatalogError(ValueError):
+    """opencode's model catalog cannot be read or does not list a model."""
 
-    Only gpt-5.4* and gpt-5.5* support it. The set is enumerated by family prefix and must be
-    extended as new OpenAI families ship.
-    """
-    return model.startswith("gpt-5.4") or model.startswith("gpt-5.5")
+
+def catalog_effort_levels(provider: str, model_id: str) -> tuple[str, ...]:
+    """The reasoning levels opencode offers a catalog model as variants, as its catalog lists them."""
+    path = models_catalog_path(os.environ)
+    model = _catalog_model(path, provider, model_id)
+    options = model.get("reasoning_options")
+    options = options if isinstance(options, list) else []
+    for option in options:
+        if isinstance(option, dict) and option.get("type") == "effort":
+            values = option.get("values")
+            return (
+                tuple(v for v in values if isinstance(v, str)) if isinstance(values, list) else ()
+            )
+    # A thinking-budget model gets two variants from opencode, a half and a full budget.
+    if any(isinstance(o, dict) and o.get("type") == "budget_tokens" for o in options):
+        return ("high", "max")
+    return ()
+
+
+def models_catalog_path(env: Any) -> Path:
+    """Where opencode reads its model catalog: OPENCODE_MODELS_PATH, else its cache dir."""
+    if env.get("OPENCODE_MODELS_PATH"):
+        return Path(env["OPENCODE_MODELS_PATH"])
+    cache_home = env.get("XDG_CACHE_HOME") or os.path.join(Path.home(), ".cache")
+    return Path(cache_home) / "opencode" / "models.json"
+
+
+def _catalog_model(path: Path, provider: str, model_id: str) -> dict[str, Any]:
+    catalog = _load_catalog(path)
+    entry = catalog.get(provider) if isinstance(catalog, dict) else None
+    models = entry.get("models") if isinstance(entry, dict) else None
+    model = models.get(model_id) if isinstance(models, dict) else None
+    if not isinstance(model, dict):
+        raise ModelCatalogError(
+            f"opencode's model catalog at {path} does not list {provider}/{model_id}"
+        )
+    return model
+
+
+_catalog_cache: dict[Path, tuple[float, Any]] = {}
+
+
+def _load_catalog(path: Path) -> Any:
+    """The parsed catalog file, re-read only when its modification time changes."""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError as e:
+        raise ModelCatalogError(
+            f"opencode's model catalog is missing at {path}: run opencode once to fetch it, or "
+            "point OPENCODE_MODELS_PATH at a copy of https://models.opencode.ai/api.json"
+        ) from e
+    cached = _catalog_cache.get(path)
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        catalog = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise ModelCatalogError(f"opencode's model catalog at {path} is unreadable: {e}") from e
+    _catalog_cache[path] = (mtime, catalog)
+    return catalog

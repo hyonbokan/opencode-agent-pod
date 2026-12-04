@@ -38,7 +38,6 @@ ENV/
 # .gitignore does NOT delete these — they remain on disk, just untracked. Move
 # any doc here that carries internal strategy, provenance, or security detail.
 DESIGN.md
-DEPLOY.md
 PLAN.md
 notes/
 internal/

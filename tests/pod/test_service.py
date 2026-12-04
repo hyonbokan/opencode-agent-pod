@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from agent.models import OpencodeResult, ReasoningEffort, RunSubtype
+from agent.opencode.results import TokenUsage
 from agent.permissions import PermissionSpec
 from pod import service
 from pod.schema import RunRequest, Workspace, response_model_from_schema
@@ -275,6 +276,8 @@ async def test_run_events_reports_workspace_error_as_a_terminal_done(monkeypatch
     events = dict(_events(body))
     assert events["done"]["is_error"] is True
     assert events["done"]["subtype"] == "error"
+    assert events["done"]["text"] == ""
+    assert "does not exist" in events["done"]["error"]
     assert not _FakeRunner.instances  # never got as far as building a runner
     assert stops == []  # no daemon was started, so none to reap
 
@@ -295,3 +298,39 @@ async def test_run_events_hands_the_requests_write_rules_to_the_run(monkeypatch,
 
     spec = _FakeRunner.instances[0].run_kwargs["permission"]
     assert spec == PermissionSpec(write_allow=("out/**",), write_deny=("*.env",))
+
+
+@pytest.mark.asyncio
+async def test_cost_and_done_events_carry_token_usage(monkeypatch, stops):
+    usage = TokenUsage(input=120, output=30, reasoning=4, cache_read=60, cache_write=10, total=220)
+
+    class _UsageRunner(_FakeRunner):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.result.usage = usage
+            self.result.budget_unenforced = True
+
+    monkeypatch.setattr(service, "OpencodeRunner", _UsageRunner)
+    req = RunRequest(model="anthropic/claude-haiku-4-5", prompt="hi")
+    events = dict(_events("".join([c async for c in service.run_events(req, _settings())])))
+    assert events["cost"]["usage"] == usage.model_dump()
+    assert events["done"]["usage"] == usage.model_dump()
+    assert events["done"]["subagent_usage"] is None
+    assert events["done"]["budget_unenforced"] is True
+    await service.drain_cleanups()
+
+
+@pytest.mark.asyncio
+async def test_cost_event_reports_unknown_usage_as_null(monkeypatch, stops):
+    monkeypatch.setattr(service, "OpencodeRunner", _FakeRunner)
+    req = RunRequest(model="anthropic/claude-haiku-4-5", prompt="hi")
+    events = dict(_events("".join([c async for c in service.run_events(req, _settings())])))
+    assert events["cost"]["usage"] is None
+    await service.drain_cleanups()
+
+
+def test_request_accepts_xhigh_effort():
+    req = RunRequest.model_validate(
+        {"model": "claude-sonnet-5-5", "prompt": "p", "reasoning_effort": "xhigh"}
+    )
+    assert req.reasoning_effort is ReasoningEffort.XHIGH

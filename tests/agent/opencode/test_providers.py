@@ -4,14 +4,25 @@ No opencode invocation, no network — pure mapping."""
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
 
 from agent.models import ReasoningEffort
-from agent.opencode.catalog import AnthropicModels, GeminiModels, GrokModels, OpenAIModels
+from agent.opencode.catalog import (
+    AnthropicModels,
+    GeminiModels,
+    GrokModels,
+    ModelCatalogError,
+    OpenAIModels,
+    catalog_effort_levels,
+    models_catalog_path,
+)
 from agent.opencode.providers import (
     DUMMY_PROXY_KEY,
+    CustomModel,
     CustomProvider,
     build_daemon_env,
     build_provider_config,
@@ -50,6 +61,26 @@ def test_to_opencode_model_rejects_unknown_bare_id():
     """A bare id no provider owns must fail fast, not silently route to a default provider."""
     with pytest.raises(ValueError):
         to_opencode_model("totally-made-up-model")
+    with pytest.raises(ValueError):
+        to_opencode_model("openchat-7b")  # starts with "o", but no digit follows
+
+
+@pytest.mark.parametrize(
+    "given,expected",
+    [
+        ("claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"),
+        ("claude-haiku-5-5", "anthropic/claude-haiku-5-5"),
+        ("claude-opus-5-5", "anthropic/claude-opus-5-5"),
+        # Unlisted ids resolve by family prefix.
+        ("claude-sonnet-9", "anthropic/claude-sonnet-9"),
+        ("gpt-7-2027-01-01", "openai/gpt-7"),
+        ("o5-mini", "openai/o5-mini"),
+        ("gemini-9-pro", "google/gemini-9-pro"),
+        ("grok-9", "xai/grok-9"),
+    ],
+)
+def test_to_opencode_model_resolves_by_prefix(given, expected):
+    assert to_opencode_model(given) == expected
 
 
 def test_provider_of():
@@ -74,35 +105,84 @@ def test_build_daemon_env_prefers_direct_key_and_invents_nothing():
 @pytest.mark.parametrize(
     "effort,model,expected",
     [
-        # Anthropic exposes only high/max; lower efforts have no variant and run at the default.
+        # Anthropic gets every level its catalog entry lists, by name.
+        (ReasoningEffort.LOW, "anthropic/claude-sonnet-5-5", "low"),
+        (ReasoningEffort.MEDIUM, "anthropic/claude-sonnet-5-5", "medium"),
+        (ReasoningEffort.HIGH, "anthropic/claude-sonnet-5-5", "high"),
+        (ReasoningEffort.XHIGH, "anthropic/claude-sonnet-5-5", "xhigh"),
+        (ReasoningEffort.MAX, "anthropic/claude-sonnet-5-5", "max"),
+        # A level the model lacks drops to the strongest one below it.
+        (ReasoningEffort.XHIGH, "anthropic/claude-sonnet-4-6", "high"),
+        (ReasoningEffort.MAX, "anthropic/claude-opus-4-5", "high"),
+        # A thinking-budget model has only high and max; nothing lower exists, so the default runs.
         (ReasoningEffort.LOW, "anthropic/claude-haiku-4-5", None),
         (ReasoningEffort.MEDIUM, "anthropic/claude-haiku-4-5", None),
         (ReasoningEffort.HIGH, "anthropic/claude-haiku-4-5", "high"),
         (ReasoningEffort.MAX, "anthropic/claude-haiku-4-5", "max"),
-        # OpenAI exposes low/medium/high directly; MAX clamps to xhigh only where the model offers
-        # it (gpt-5.4*/gpt-5.5*), otherwise high — sending an unsupported variant is silently ignored.
+        # OpenAI likewise: xhigh only where the catalog lists it.
         (ReasoningEffort.LOW, "openai/gpt-5-nano", "low"),
-        (ReasoningEffort.MEDIUM, "openai/gpt-5-nano", "medium"),
-        (ReasoningEffort.HIGH, "openai/gpt-5-nano", "high"),
         (ReasoningEffort.MAX, "openai/gpt-5-nano", "high"),
+        (ReasoningEffort.XHIGH, "openai/gpt-5.5", "xhigh"),
         (ReasoningEffort.MAX, "openai/gpt-5.5", "xhigh"),
         (ReasoningEffort.MAX, "openai/gpt-5.4-mini", "xhigh"),
-        # Google exposes low/medium/high; it has no xhigh/max, so MAX clamps to high.
-        (ReasoningEffort.MEDIUM, "google/gemini-3.1-pro", "medium"),
-        (ReasoningEffort.MAX, "google/gemini-3.1-pro", "high"),
-        # xAI has no xhigh, so MAX clamps to high.
-        (ReasoningEffort.MAX, "xai/grok-4-1-fast-reasoning", "high"),
+        # "none" switches reasoning off, so it is never picked for a requested level.
+        (ReasoningEffort.LOW, "openai/gpt-5.5", "low"),
+        # A model with no reasoning levels runs at its default.
+        (ReasoningEffort.MEDIUM, "openai/gpt-4.1", None),
+        # Other catalog providers stop at high, even where the catalog lists more.
+        (ReasoningEffort.MEDIUM, "google/gemini-3.1-pro-preview", "medium"),
+        (ReasoningEffort.MAX, "google/gemini-3.1-pro-preview", "high"),
+        (ReasoningEffort.MAX, "google/gemini-2.5-pro", "high"),
+        (ReasoningEffort.XHIGH, "xai/grok-4.7", "high"),
+        (ReasoningEffort.LOW, "xai/grok-4.7", "low"),
         # No effort requested -> no variant, on any provider.
         (None, "openai/gpt-5-nano", None),
         (None, "anthropic/claude-haiku-4-5", None),
         # Custom (non-catalog) providers get no variant regardless of effort — we don't know their
         # effort support, and a strict OpenAI-compatible endpoint may reject an unexpected param.
-        (ReasoningEffort.MEDIUM, "vllm/llama-bgp", None),
-        (ReasoningEffort.MAX, "vllm/llama-bgp", None),
+        (ReasoningEffort.MEDIUM, "vllm/local-model", None),
+        (ReasoningEffort.MAX, "vllm/local-model", None),
     ],
 )
 def test_to_opencode_variant(effort, model, expected):
     assert to_opencode_variant(effort, model) == expected
+
+
+def test_variant_for_a_model_the_catalog_lacks_raises():
+    with pytest.raises(ModelCatalogError, match="does not list anthropic/claude-made-up"):
+        to_opencode_variant(ReasoningEffort.HIGH, "anthropic/claude-made-up")
+
+
+def test_variant_without_a_catalog_file_raises(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENCODE_MODELS_PATH", str(tmp_path / "absent.json"))
+    with pytest.raises(ModelCatalogError, match="missing"):
+        to_opencode_variant(ReasoningEffort.HIGH, "anthropic/claude-sonnet-5-5")
+
+
+def test_variant_with_an_unreadable_catalog_raises(monkeypatch, tmp_path):
+    broken = tmp_path / "models.json"
+    broken.write_text("{not json")
+    monkeypatch.setenv("OPENCODE_MODELS_PATH", str(broken))
+    with pytest.raises(ModelCatalogError, match="unreadable"):
+        to_opencode_variant(ReasoningEffort.HIGH, "anthropic/claude-sonnet-5-5")
+
+
+def test_catalog_path_follows_opencode_cache_dir(tmp_path):
+    assert models_catalog_path({"OPENCODE_MODELS_PATH": "/x/m.json"}) == Path("/x/m.json")
+    assert models_catalog_path({"XDG_CACHE_HOME": str(tmp_path)}) == (
+        tmp_path / "opencode" / "models.json"
+    )
+
+
+def test_catalog_is_reread_when_the_file_changes(monkeypatch, tmp_path):
+    path = tmp_path / "models.json"
+    path.write_text(json.dumps({"anthropic": {"models": {"m": {"reasoning_options": []}}}}))
+    monkeypatch.setenv("OPENCODE_MODELS_PATH", str(path))
+    assert catalog_effort_levels("anthropic", "m") == ()
+    effort = {"type": "effort", "values": ["low", "high"]}
+    path.write_text(json.dumps({"anthropic": {"models": {"m": {"reasoning_options": [effort]}}}}))
+    os.utime(path, (1, 1))  # a distinct mtime, however fast the rewrite was
+    assert catalog_effort_levels("anthropic", "m") == ("low", "high")
 
 
 def test_load_custom_providers_parses_env_json_and_defaults_empty():
@@ -111,7 +191,7 @@ def test_load_custom_providers_parses_env_json_and_defaults_empty():
     providers = load_custom_providers(
         {
             "AGENT_CUSTOM_PROVIDERS": json.dumps(
-                [{"name": "vllm", "base_url": "http://h:8000/v1", "models": ["llama-bgp"]}]
+                [{"name": "vllm", "base_url": "http://h:8000/v1", "models": ["local-model"]}]
             )
         }
     )
@@ -122,11 +202,13 @@ def test_load_custom_providers_parses_env_json_and_defaults_empty():
 
 def test_build_provider_config_shapes_opencode_config_and_resolves_key_from_env():
     providers = [
-        CustomProvider(
-            name="vllm",
-            base_url="http://h:8000/v1",
-            models=["llama-bgp", "gemma"],
-            api_key_env="VLLM_KEY",
+        CustomProvider.model_validate(
+            {
+                "name": "vllm",
+                "base_url": "http://h:8000/v1",
+                "models": ["local-model", "gemma"],
+                "api_key_env": "VLLM_KEY",
+            }
         )
     ]
     config = build_provider_config(providers, {"VLLM_KEY": "secret"})
@@ -134,14 +216,21 @@ def test_build_provider_config_shapes_opencode_config_and_resolves_key_from_env(
     entry = config["provider"]["vllm"]
     assert entry["npm"] == "@ai-sdk/openai-compatible"
     assert entry["options"] == {"baseURL": "http://h:8000/v1", "apiKey": "secret"}
-    assert set(entry["models"]) == {"llama-bgp", "gemma"}
+    assert set(entry["models"]) == {"local-model", "gemma"}
 
 
 def test_build_provider_config_omits_apikey_when_none_and_returns_none_when_empty():
     assert build_provider_config([], {}) is None
     # No env var value and no literal -> no apiKey emitted (a keyless local endpoint is valid).
     config = build_provider_config(
-        [CustomProvider(name="vllm", base_url="http://h/v1", models=["m"], api_key_env="MISSING")],
+        [
+            CustomProvider(
+                name="vllm",
+                base_url="http://h/v1",
+                models=[CustomModel(id="m")],
+                api_key_env="MISSING",
+            )
+        ],
         {},
     )
     assert config is not None
@@ -152,13 +241,13 @@ def test_build_daemon_env_injects_custom_provider_config():
     env = build_daemon_env(
         {
             "AGENT_CUSTOM_PROVIDERS": json.dumps(
-                [{"name": "vllm", "base_url": "http://h:8000/v1", "models": ["llama-bgp"]}]
+                [{"name": "vllm", "base_url": "http://h:8000/v1", "models": ["local-model"]}]
             )
         }
     )
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert config["provider"]["vllm"]["options"]["baseURL"] == "http://h:8000/v1"
-    assert "llama-bgp" in config["provider"]["vllm"]["models"]
+    assert "local-model" in config["provider"]["vllm"]["models"]
 
 
 def test_build_daemon_env_leaves_config_content_alone_when_no_custom_providers_or_when_explicit():
@@ -207,7 +296,7 @@ def test_build_daemon_env_routes_custom_providers_through_the_proxy_too():
                     {
                         "name": "vllm",
                         "base_url": "http://h:8000/v1",
-                        "models": ["llama-bgp"],
+                        "models": ["local-model"],
                         "api_key_env": "VLLM_KEY",
                     }
                 ]
@@ -330,3 +419,66 @@ def test_build_daemon_env_strips_custom_provider_keys_through_the_proxy():
     assert "literal" not in json.dumps(env)
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])["provider"]
     assert config["vllm"]["options"]["baseURL"] == "http://127.0.0.1:9/vllm"
+
+
+def test_custom_models_carry_declared_cost_and_limit():
+    providers = load_custom_providers(
+        {
+            "AGENT_CUSTOM_PROVIDERS": json.dumps(
+                [
+                    {
+                        "name": "vllm",
+                        "base_url": "http://h:8000/v1",
+                        "models": [
+                            "free-model",
+                            {
+                                "id": "priced-model",
+                                "cost": {"input": 0.5, "output": 1.5, "cache_read": 0.05},
+                                "limit": {"context": 128000, "output": 16000},
+                            },
+                        ],
+                    }
+                ]
+            )
+        }
+    )
+    config = build_provider_config(providers, {})
+    assert config is not None
+    models = config["provider"]["vllm"]["models"]
+    assert models["free-model"] == {"name": "free-model"}
+    assert models["priced-model"] == {
+        "name": "priced-model",
+        "cost": {"input": 0.5, "output": 1.5, "cache_read": 0.05},
+        "limit": {"context": 128000, "output": 16000},
+    }
+
+
+def test_custom_model_rejects_an_unknown_price_field():
+    """A misspelt price must fail loudly, not leave the model silently billed at $0."""
+    with pytest.raises(ValueError):
+        CustomProvider.model_validate(
+            {
+                "name": "vllm",
+                "base_url": "http://h:8000/v1",
+                "models": [{"id": "m", "cost": {"input": 1, "output": 1, "cached": 1}}],
+            }
+        )
+
+
+def test_proxied_custom_models_keep_their_cost():
+    env = build_daemon_env(
+        {
+            "AGENT_KEY_PROXY_URL": "http://127.0.0.1:9",
+            "AGENT_CUSTOM_PROVIDERS": json.dumps(
+                [
+                    {
+                        "name": "vllm",
+                        "base_url": "http://h:8000/v1",
+                        "models": [{"id": "m", "cost": {"input": 1, "output": 2}}],
+                    }
+                ]
+            ),
+        }
+    )
+    entry = json.loads(env["OPENCODE_CONFIG_CONTENT"])["provider"]["vllm"]
+    assert entry["models"]["m"]["cost"] == {"input": 1.0, "output": 2.0}

@@ -21,7 +21,6 @@ import socket
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -73,19 +72,6 @@ async def reap_workspace(cwd: str) -> None:
     """Tear down an ephemeral working directory. Best-effort and never raises."""
     with contextlib.suppress(Exception):
         await asyncio.to_thread(shutil.rmtree, cwd, ignore_errors=True)
-
-
-@contextlib.asynccontextmanager
-async def staged_workspace(
-    workspace: Workspace | None, settings: PodSettings | None = None
-) -> AsyncIterator[str]:
-    """Stage a workspace for the duration of a block, reaping it on exit. Built on the stage/reap
-    primitives; the pod's run path uses those directly so it can reap on a cancellation-proof task."""
-    cwd = await stage_workspace(workspace, settings)
-    try:
-        yield cwd
-    finally:
-        await reap_workspace(cwd)
 
 
 # --- local sources ---------------------------------------------------------------------------

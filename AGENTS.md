@@ -45,12 +45,13 @@ opencode-agent-pod/
 │   └── opencode/           #   client (one session: run_session), watcher (spend/turn caps, wrap-up,
 │                           #   live sink), events (shared event consumer), results, server + daemon_pool
 │                           #   (daemon lifecycle), process (tree reaping), providers (model/key map),
-│                           #   catalog (bare model id → provider), permission_config
+│                           #   catalog (bare model id → provider, catalog reasoning levels), permission_config,
+│                           #   plugin_install (skip opencode's plugin npm install)
 ├── pod/                    # the service — FastAPI + SSE over the engine
 │   ├── app.py              #   create_app: bearer auth, POST /agent/run, /health, lifespan drain
 │   ├── service.py          #   budget resolution, runner assembly, the SSE generator, per-run reap
 │   ├── workspace.py        #   stage workspace-by-reference → ephemeral cwd → reap
-│   ├── key_proxy.py        #   key-injecting reverse proxy: real keys never enter the daemon (§7)
+│   ├── key_proxy.py        #   key-injecting reverse proxy: real keys never enter the daemon
 │   ├── schema.py           #   RunRequest + JSON-Schema response pass-through
 │   ├── settings.py         #   AGENT_POD_* env config    · __main__.py: `python -m pod` (auto-loads .env)
 ├── tests/agent/ · tests/pod/   # unit tests (mirror agent/ and pod/)
@@ -63,7 +64,7 @@ The pod service (`pod/`) is a thin FastAPI + SSE layer over `OpencodeRunner`; it
 
 ## Running the tests
 
-The project has its own `.venv`; run tooling through it. A fresh clone has no committed venv, so any Python 3.12 env with `pytest pytest-asyncio pydantic httpx fastapi uvicorn` also works.
+The project has its own `.venv`; run tooling through it. A fresh clone has no committed venv, so any Python 3.12 env with `pytest pytest-asyncio pydantic httpx psutil fastapi uvicorn` also works.
 
 ```bash
 cd opencode-agent-pod

@@ -1,7 +1,8 @@
 """Build opencode's native permission config from a PermissionSpec.
 
-opencode enforces tool permissions declaratively: the runner merges a ``permission`` block into the
-per-run config and opencode matches each call against it, so there is no per-call callback to run.
+opencode enforces tool permissions declaratively: this config is flattened into the ruleset each
+session is created with, and opencode matches each call against it, so there is no per-call callback
+to run.
 
 The engine is allow-by-default — its agent loop relies on that floor for internal permissions it
 raises during normal operation — so this config denies rather than grants: the tool allow-list turns
@@ -17,6 +18,7 @@ for edit.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -123,6 +125,7 @@ def _git_worktree(path: Path) -> Path | None:
             timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
+        # No usable git (missing binary, hung call) means opencode can't see a repo here either.
         return None
     if result.returncode != 0:
         return None
@@ -171,6 +174,10 @@ def permission_config(spec: PermissionSpec, tools: list[str], cwd: str) -> dict[
         bash = {"*": _ALLOW}
         bash.update(dict.fromkeys(BLOCKED_BASH_GLOBS + ENV_DUMP_BASH_GLOBS, _DENY))
         config["bash"] = bash
+        # opencode saves a tool output it cut short there and tells the agent to read the rest. Every
+        # session on this home shares that dir, but a shell can read it anyway, so only a run with
+        # one gets the read tools let in too.
+        config["external_directory"] = {"*": _DENY, _tool_output_glob(): _ALLOW}
     else:
         config["bash"] = _DENY
 
@@ -201,3 +208,9 @@ def permission_config(spec: PermissionSpec, tools: list[str], cwd: str) -> dict[
         if key not in ("bash", "edit"):
             config[key] = _ALLOW if key in allowed else _DENY
     return config
+
+
+def _tool_output_glob() -> str:
+    """Every file in opencode's saved tool-output dir under its data home."""
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
+    return os.path.join(data_home, "opencode", "tool-output", "*")

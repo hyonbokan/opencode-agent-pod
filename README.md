@@ -2,7 +2,7 @@
 
 Autonomous [opencode](https://opencode.ai) agents as a deployable HTTP service.
 
-![opencode](https://img.shields.io/badge/opencode-1.19.3-black?style=flat-square)
+![opencode](https://img.shields.io/badge/opencode-1.19.6-black?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.12-blue?style=flat-square)
 ![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?style=flat-square)
 
@@ -134,9 +134,9 @@ sequenceDiagram
   "model":            "anthropic/claude-haiku-4-5-20251001", // or a custom OpenAI-compatible id
   "system_prompt":    "…",                                   // optional
   "prompt":           "…",                                   // the task
-  "tools":            ["Read", "Bash", "Write"],             // from the tool registry (empty = plain inference)
+  "tools":            ["Read", "Bash", "Write"],             // built-in tool names or <server>_<tool> MCP ids (empty = plain inference)
   "response_schema":  { "…": "JSON Schema" },                // optional → structured output
-  "reasoning_effort": "low|medium|high|max",                 // optional
+  "reasoning_effort": "low|medium|high|xhigh|max",           // optional; default medium
   "max_budget_usd":   0.50,                                  // hard per-request breaker (clamped to pod ceiling); subagent spend counts
   "wrap_up":          false,                                 // optional; near a cap, switch tools off and ask for an answer
   "write_allow":      ["out/**"],                            // optional; only these workspace paths are writable
@@ -145,27 +145,33 @@ sequenceDiagram
 }
 ```
 
-Responds `200 text/event-stream`:
+Responds `200 text/event-stream`, or before streaming starts: `401` for a missing or wrong
+bearer token, `503` when the pod has no `AGENT_POD_TOKEN`, `400` for an unsupported
+`workspace.source` scheme, `422` for an invalid body (e.g. no `model`).
 
 | event          | payload                                                                  |
 | -------------- | ------------------------------------------------------------------------ |
 | `token`        | assistant-text delta                                                     |
-| `tool`         | tool call `name` / `status` / `input`, plus `output` when finished       |
+| `tool`         | tool call `id` / `name` / `status` / `input`, plus `output` when finished |
 | `retry`        | `reason`: `wedged` (session resumes on a fresh daemon) or `incomplete` (run restarts) |
 | `: keep-alive` | comment line while idle (keeps intermediaries from timing out)           |
-| `cost`         | running spend                                                            |
+| `cost`         | sent once, just before `done`: `total_cost_usd`, `duration_ms`, `usage` (tokens, below) |
 | `done`         | terminal `OpencodeResult` (below)                                        |
 
 The `done` event carries:
 
 | field               | meaning                                                                      |
 | ------------------- | ---------------------------------------------------------------------------- |
-| `text`              | free-text final answer                                                       |
+| `text`              | the model's free-text answer; empty when it produced none                    |
+| `error`             | the engine's error message when one was reported, else null                  |
 | `structured_output` | validated object when a `response_schema` was requested                      |
 | `total_cost_usd`    | aggregate spend, subagents and retried attempts included                     |
 | `subagent_cost_usd` | the part of `total_cost_usd` spent by subagents                              |
+| `usage`             | tokens summed over every model step, subagents and retried attempts included: `input`, `output`, `reasoning`, `cache_read`, `cache_write`, `total`; null when no step was seen |
+| `subagent_usage`    | the part of `usage` spent by subagents; null when no subagent step was seen  |
+| `budget_unenforced` | `true` when a budget was set but the model used tokens at $0 (no price known), so the budget could not fire |
 | `duration_ms`       | wall-clock                                                                   |
-| `num_turns`         | internal agent turns taken (subagent steps not counted)                      |
+| `num_turns`         | internal agent turns taken (subagent steps not counted); null if none observed |
 | `subtype`           | how the run ended (below)                                                    |
 | `finish`            | the model's final finish reason, as opencode reports it                      |
 | `wrap_up_reason`    | `budget` / `turns` / `time` when `wrap_up` fired, else null                  |
@@ -189,6 +195,12 @@ The `done` event carries:
 A daemon that stops answering health checks mid-run is detected within about a minute,
 replaced, and the same session is resumed with a continuation nudge (one retry, charged to
 the run's budget).
+
+`reasoning_effort` becomes the opencode variant of the same name, clamped down to the strongest
+level opencode's model catalog lists for the model (a model with nothing that low runs at its
+default). Anthropic and OpenAI get every level; Google and xAI stop at `high`; custom providers and
+structured-output runs on Anthropic get none. A catalog model the catalog does not list fails the
+run before it starts.
 
 A run with no `tools` and no `workspace` is plain inference. Add tools and a workspace
 for the agent loop.
@@ -294,26 +306,48 @@ Lines starting with `:` are keep-alives and can be ignored.
 
 ## Configuration
 
-All config is `AGENT_POD_*` environment variables:
+The HTTP service reads `AGENT_POD_*` environment variables:
 
-| Variable                       | Default              | Purpose                                                       |
-| ------------------------------ | -------------------- | ------------------------------------------------------------- |
-| `AGENT_POD_TOKEN`              | *(unset)*            | Shared bearer token, required. Unset means every request returns 503 |
-| `AGENT_POD_MAX_BUDGET_USD`     | *(none)*             | Hard ceiling clamped onto every run's budget                  |
-| `AGENT_POD_DEFAULT_BUDGET_USD` | *(none)*             | Budget used when a request names none                         |
-| `AGENT_POD_SESSION_TIMEOUT`    | `900`                | Per-run wall-clock cap (seconds)                              |
-| `AGENT_POD_MAX_TURNS`          | `30`                 | Per-run internal turn cap                                     |
-| `AGENT_POD_KEEPALIVE_SECONDS`  | `15`                 | Interval between SSE keep-alive comments                      |
-| `AGENT_POD_HOST` / `_PORT`     | `127.0.0.1` / `8080` | Listener bind                                                 |
-| `AGENT_POD_KEY_PROXY`          | `1`                  | Key-injecting proxy on/off (leave on; off only for debugging) |
-| `AGENT_POD_KEY_PROXY_HOST`     | `127.0.0.1`          | Interface the proxy binds (keep host-local)                   |
+| Variable                             | Default              | Purpose                                                                                        |
+| ------------------------------------ | -------------------- | ---------------------------------------------------------------------------------------------- |
+| `AGENT_POD_TOKEN`                    | *(unset)*            | Shared bearer token, required. Unset means every request returns 503                           |
+| `AGENT_POD_MAX_BUDGET_USD`           | *(none)*             | Hard ceiling clamped onto every run's budget                                                   |
+| `AGENT_POD_DEFAULT_BUDGET_USD`       | *(none)*             | Budget used when a request names none                                                          |
+| `AGENT_POD_SESSION_TIMEOUT`          | `900`                | Per-run wall-clock cap (seconds)                                                               |
+| `AGENT_POD_MAX_TURNS`                | `30`                 | Per-run internal turn cap                                                                      |
+| `AGENT_POD_KEEPALIVE_SECONDS`        | `15`                 | Interval between SSE keep-alive comments                                                       |
+| `AGENT_POD_HOST` / `_PORT`           | `127.0.0.1` / `8080` | Listener bind                                                                                  |
+| `AGENT_POD_KEY_PROXY`                | `1`                  | Key-injecting proxy on/off (leave on; off only for debugging)                                  |
+| `AGENT_POD_KEY_PROXY_HOST`           | `127.0.0.1`          | Interface the proxy binds (keep host-local)                                                    |
+| `AGENT_POD_WORKSPACE_MAX_BYTES`      | `2147483648` (2 GiB) | Cap on a remote workspace's download and expanded archive size                                 |
+| `AGENT_POD_WORKSPACE_FETCH_TIMEOUT`  | `60`                 | Seconds allowed to fetch a remote workspace                                                    |
+| `AGENT_POD_WORKSPACE_HOST_ALLOWLIST` | *(empty)*            | Comma-separated hosts an `https://` workspace may use; empty = any (link-local always refused) |
+| `AGENT_POD_WORKSPACE_TLS_VERIFY`     | `1`                  | Verify TLS on remote workspace fetches (off only for trusted self-signed storage)              |
+
+The engine reads these:
+
+| Variable                      | Default       | Purpose                                           |
+| ----------------------------- | ------------- | ------------------------------------------------- |
+| `AGENT_GLOBAL_CONCURRENCY`    | `7`           | Max concurrent agent runs in the pod              |
+| `AGENT_SERVE_STARTUP_TIMEOUT` | `60`          | Seconds an opencode daemon gets to become healthy |
+| `ENVIRONMENT`                 | `development` | `production` logs at INFO; anything else at DEBUG |
+| `AGENT_OUTPUT_TOKEN_MAX`      | `128000`      | Largest output of one model step (opencode's own cap is 32k; it still clamps to each model's limit) |
 
 Plus:
 
-- Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …): mounted as secrets, consumed by
-  the key proxy, never returned.
+- Provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
+  `GOOGLE_GENERATIVE_AI_API_KEY`, `XAI_API_KEY`): mounted as secrets, consumed by the key
+  proxy, never returned.
 - `AGENT_CUSTOM_PROVIDERS`: JSON array of custom OpenAI-compatible providers (e.g. vLLM):
-  `[{"name":"vllm","base_url":"http://host:8000/v1","models":["llama-bgp"]}]`.
+  `[{"name":"vllm","base_url":"http://host:8000/v1","models":["local-model"],"api_key_env":"VLLM_API_KEY"}]`.
+  Optional per entry: `api_key_env` (env var holding the key, preferred), `api_key` (literal
+  key), `npm` (AI SDK package, default `@ai-sdk/openai-compatible`).
+  A model may be an object that declares its price (USD per million tokens) and limits:
+  `{"id":"local-model","cost":{"input":0.5,"output":1.5,"cache_read":0.05},"limit":{"context":128000,"output":16000}}`.
+  Without a `cost` the model runs at $0, so `max_budget_usd` cannot stop it (`budget_unenforced`).
+- `OPENCODE_MODELS_PATH`: opencode's model catalog, read for each model's reasoning levels. Unset,
+  it is `~/.cache/opencode/models.json`, written by opencode on its first run. The Docker image
+  bundles a snapshot.
 - `AGENT_MCP_SERVERS`: JSON array of `{name, command, tools}` registering MCP servers. The
   pod bakes in none; domain tools are registered here.
 
@@ -361,15 +395,24 @@ what a "timerange" or "declaration" is, it belongs in a caller.
 
 ```
 opencode-agent-pod/
-├── agent/              # engine: OpencodeRunner, response contract, MCP registry
+├── agent/              # engine
+│   ├── runner.py       #   OpencodeRunner: one autonomous run; caps, retries, concurrency
+│   ├── models.py       #   OpencodeResult + RunSubtype (the response contract), ReasoningEffort
+│   ├── permissions.py  #   PermissionSpec (write_allow / write_deny)
+│   ├── mcp.py          #   MCP registry from AGENT_MCP_SERVERS
+│   ├── errors.py       #   engine exceptions
+│   ├── logger.py       #   process logger
 │   └── opencode/       #   session client, watcher (caps, wrap-up), daemon lifecycle, provider+key map
 ├── pod/                # FastAPI + SSE service over the engine
+│   ├── __main__.py     #   `python -m pod`: loads .env, serves the app
 │   ├── app.py          #   create_app: bearer auth, POST /agent/run, /health, lifespan drain
 │   ├── service.py      #   budget resolution, runner assembly, SSE generator, per-run reap
 │   ├── workspace.py    #   stage workspace-by-reference → ephemeral cwd → reap
 │   ├── key_proxy.py    #   key-injecting reverse proxy: real keys never enter the daemon
-│   └── schema.py       #   RunRequest + JSON-Schema response pass-through
-├── tests/              # unit tests
+│   ├── schema.py       #   RunRequest + JSON-Schema response pass-through
+│   └── settings.py     #   AGENT_POD_* settings
+├── tests/              # unit tests (mirror agent/ and pod/)
+├── run_pod.bash        # build + run the image, wait for /health
 ├── Dockerfile          # deployable image (pinned opencode + the service)
 ├── env.example         # every setting, with defaults; copy to .env
 └── DEPLOY.md           # deployment + egress hardening

@@ -17,7 +17,7 @@ from agent.logger import logger
 from agent.mcp import mcp_tool_ids
 from agent.opencode.events import NO_ACTION, WatchAction, session_id_of
 from agent.opencode.permission_config import BUILTIN_TOOL_PERMISSIONS
-from agent.opencode.results import WrapUpReason
+from agent.opencode.results import TokenUsage, WrapUpReason, add_usage
 
 # Event stream envelope. The daemon-global SSE stream carries one JSON object per ``data:`` line; a
 # part update wraps a step/tool/text part, a message update carries a message's role, and an idle
@@ -86,6 +86,8 @@ class SessionWatcher:
         self._wrap_up_at = wrap_up_at  # a time.monotonic() reading
         self.cost = 0.0
         self.subagent_cost = 0.0  # the part of cost spent by subagent steps
+        self.usage: TokenUsage | None = None  # tokens over every step seen; None until one reports
+        self.subagent_usage: TokenUsage | None = None
         self.turns = 0
         # Any step, a subagent's included: proof the stream delivered, even with no root turn yet.
         self.saw_steps = False
@@ -150,6 +152,11 @@ class SessionWatcher:
             self.cost += cost
             if not is_root:
                 self.subagent_cost += cost
+        step_usage = TokenUsage.from_step(part.get("tokens"))
+        if step_usage is not None:
+            self.usage = add_usage(self.usage, step_usage)
+            if not is_root:
+                self.subagent_usage = add_usage(self.subagent_usage, step_usage)
         if part.get("reason") != "tool-calls" or part.get("messageID") in self._answer_steps:
             self._finishing.add(session_id)
         else:
