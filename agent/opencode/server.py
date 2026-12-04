@@ -1,7 +1,7 @@
 """Manage the lifecycle of one ``opencode serve`` daemon.
 
-A daemon is pinned to the directory it launches in, so one is started per project directory against the cloned
-project and multiplexes the run's agents as HTTP sessions. This module owns only the process: launch
+A daemon is pinned to the directory it launches in, so one is started per working directory and
+serves that directory's sessions over HTTP. This module owns only the process: launch
 it on a free port, wait until it answers a health check, and reap the whole tree on shutdown. Nothing
 is enforced here — permissions, tools, and structured output are set per session and per request.
 """
@@ -20,6 +20,7 @@ import httpx
 
 from agent.logger import logger
 from agent.opencode.events import EventConsumer, Watcher
+from agent.opencode.plugin_install import mark_plugin_installed
 from agent.opencode.process import drain_output, terminate_tree
 from agent.opencode.providers import build_daemon_env
 
@@ -32,6 +33,9 @@ _CLIENT_TIMEOUT = 30.0
 _HEALTH_PROBE_TIMEOUT = 5.0
 # How long a launched daemon gets to answer health before the launch counts as failed.
 _SERVE_STARTUP_TIMEOUT = float(os.getenv("AGENT_SERVE_STARTUP_TIMEOUT", "60"))
+# Largest output one model step may produce; opencode caps a step at 32k unless told otherwise, and
+# still clamps this to each model's own limit.
+_OUTPUT_TOKEN_MAX = int(os.getenv("AGENT_OUTPUT_TOKEN_MAX", "128000"))
 # Env var tagged onto the daemon (and inherited by every tool process it spawns) so a crashed
 # daemon's detached, reparented children can still be found and reaped on teardown.
 _REAP_ENV_MARKER = "OPENCODE_POD_REAP_TAG"
@@ -51,9 +55,10 @@ def free_port(host: str) -> int:
 class OpencodeServer:
     """A running ``opencode serve`` daemon for one run's working directory.
 
-    Use it as an async context manager, or call start/stop directly. Every provider's key is placed in
-    the environment at launch so any model can be addressed, and any opencode config in the scanned
-    repo is ignored so tool and permission grants come only from the per-session ruleset.
+    Use it as an async context manager, or call start/stop directly. With ``AGENT_KEY_PROXY_URL``
+    set, providers point at the key proxy with a dummy key; otherwise the real keys are placed in the
+    environment. Any opencode config in the working directory is ignored, so tool and permission
+    grants come only from the per-session ruleset.
     """
 
     def __init__(
@@ -68,6 +73,7 @@ class OpencodeServer:
         self._host = host
         self._env = build_daemon_env(env)
         self._env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+        self._env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(_OUTPUT_TOKEN_MAX)
         self._reap_tag = uuid4().hex
         self._env[_REAP_ENV_MARKER] = self._reap_tag
         self._startup_timeout = (
@@ -105,6 +111,7 @@ class OpencodeServer:
         try:
             resp = await self._client.get(self.base_url + _HEALTH_PATH, timeout=timeout)
         except Exception:
+            # Any failure to get an answer (refused, timed out, closed client) means not serving.
             return False
         return resp.status_code == 200
 
@@ -131,6 +138,7 @@ class OpencodeServer:
         is torn down and retried.
         """
         last_error: Exception | None = None
+        mark_plugin_installed(self._env)
         for attempt in range(attempts):
             port = free_port(self._host)
             proc = await asyncio.create_subprocess_exec(

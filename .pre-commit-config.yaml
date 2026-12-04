@@ -2,8 +2,8 @@
 #   pip install pre-commit && pre-commit install
 #   pre-commit run --all-files
 #
-# Python lives at the repo root (sdk_agent/, and the pod service added later),
-# configured by ./pyproject.toml — one source of truth shared with local runs.
+# Python lives at the repo root (agent/ and pod/), configured by ./pyproject.toml —
+# one source of truth shared with local runs.
 
 exclude: '^(.*/__pycache__/|.*\.egg-info/)'
 

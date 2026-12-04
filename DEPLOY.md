@@ -10,7 +10,7 @@ pod process cannot enforce itself.
 > with the backend — the mode to use across a trust boundary; local `file://` staging remains for
 > single-host dev, where it **assumes the caller and pod share a filesystem**. "Complete isolation"
 > still requires applying the egress policy below (and a separate network namespace from the
-> backend) in a real deployment. See DESIGN → Scope, §4, and §11.
+> backend) in a real deployment.
 
 ## Isolated topology
 
@@ -52,7 +52,7 @@ reached the provider only through the egress proxy).
 ## Build & run the image
 
 The `Dockerfile` bundles the FastAPI/SSE service with a pinned `opencode` binary (`OPENCODE_VERSION`,
-default 1.17.18) and the Node runtime opencode needs.
+default 1.19.6) and the Node runtime opencode needs.
 
 ```bash
 # Build (add --platform linux/amd64 when the target host is x86).
@@ -67,8 +67,9 @@ docker run --rm -p 8080:8080 \
   opencode-agent-pod:dev
 ```
 
-`GET /health` answers `{"status":"ok"}` once up. All other config is `AGENT_POD_*` env (see
-`pod/settings.py`); the container binds `0.0.0.0` and runs as a non-root user.
+`GET /health` answers `{"status":"ok"}` once up. All other config is environment variables:
+`AGENT_POD_*` for the service (see `pod/settings.py`), plus the engine's `AGENT_*` and
+`ENVIRONMENT` (see the README); the container binds `0.0.0.0` and runs as a non-root user.
 
 Runtime config worth knowing:
 
@@ -97,10 +98,17 @@ on first use of a custom OpenAI-compatible provider. The egress allowlist below 
 either pre-warm the package at build time or allow the npm registry for those deployments. The
 catalog GPT/Anthropic path bundles its SDKs in the binary and needs no runtime install.
 
+**opencode's own plugin package and model catalog:** at launch opencode also npm-installs
+`@opencode-ai/plugin` into its config dir. The pod marks that dir as already installed before each
+daemon starts (only when the dir holds no packages of its own), so the daemon makes no npm request
+behind the allowlist. The image bundles a snapshot of opencode's model catalog
+(`OPENCODE_MODELS_PATH`), so `models.opencode.ai` need not be allowlisted; a model released after
+the build needs a rebuild.
+
 ## Egress control for the `Bash` tool
 
-This is the deploy-time half of the pod's security posture (DESIGN §11). The in-process key-injecting
-proxy (DESIGN §7, `pod/key_proxy.py`) already removes provider keys from the daemon and its `Bash`
+This is the deploy-time half of the pod's security posture. The in-process key-injecting
+proxy (`pod/key_proxy.py`) already removes provider keys from the daemon and its `Bash`
 children, so a run can no longer read a key. What remains is a network concern the pod process cannot
 enforce from Python: an LLM-authored `Bash` script could still open its own socket to an arbitrary
 host and exfiltrate the workspace data it was given. Blocking that is an egress allowlist applied to
@@ -172,5 +180,4 @@ everything else.
 ## Verifying
 
 With the policy applied, a `Bash` run that tries to reach an unlisted host (e.g.
-`curl https://example.com`) should fail/time out, while a normal model run still completes. The
-key-custody half is independently checked by `scripts/key_proxy_probe.py`.
+`curl https://example.com`) should fail/time out, while a normal model run still completes.

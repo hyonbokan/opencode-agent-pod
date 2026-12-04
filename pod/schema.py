@@ -1,8 +1,8 @@
 """The request contract for ``POST /agent/run`` and the response-schema pass-through.
 
 The request is deliberately domain-free: a model, a prompt, a tool allow-list, an optional JSON
-Schema for structured output, caps, and a workspace pointer. No field means anything domain-specific
-(no "timerange", no "declaration") — that lives in the caller.
+Schema for structured output, caps, and a workspace pointer. No field means anything domain-specific;
+that lives in the caller.
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from agent.models import ReasoningEffort
 class Workspace(BaseModel):
     """A pointer to the caller's external storage, read into an ephemeral working dir per run.
 
-    ``mode`` is read-only: the pod reads the source, runs against a throwaway copy, and never writes
-    back to the caller's storage.
+    ``mode`` accepts only ``"ro"``: the pod reads the source, runs against a throwaway copy, and never
+    writes back to the caller's storage.
     """
 
     source: str

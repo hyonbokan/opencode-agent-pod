@@ -79,7 +79,6 @@ class OpencodeRunner:
         max_turns: int = 30,
         session_timeout: float = 900.0,
         max_retries: int = 1,
-        concurrency: int = 7,
         max_budget_usd: float | None = None,
         reasoning_effort: ReasoningEffort | None = ReasoningEffort.MEDIUM,
         wrap_up: bool = False,
@@ -93,7 +92,6 @@ class OpencodeRunner:
         self._max_retries = max_retries
         self._max_budget_usd = max_budget_usd
         self._wrap_up = wrap_up
-        self._semaphore = asyncio.Semaphore(concurrency)
 
     async def run(
         self,
@@ -101,7 +99,6 @@ class OpencodeRunner:
         system_prompt: str | None = None,
         user_message: str,
         cwd: str,
-        max_budget_usd: float | None = None,
         permission: PermissionSpec | None = None,
         event_sink: EventSink | None = None,
     ) -> OpencodeResult:
@@ -109,8 +106,8 @@ class OpencodeRunner:
         session ends incomplete, then validate any structured output against the response model.
         When ``event_sink`` is given it receives the run's live text deltas and tool-call
         transitions as they arrive, plus a ``retry`` event before any internal re-attempt."""
-        spec = permission or PermissionSpec()
-        budget = max_budget_usd if max_budget_usd is not None else self._max_budget_usd
+        spec = permission if permission is not None else PermissionSpec()
+        budget = self._max_budget_usd
         opencode_model = to_opencode_model(self._model)
         variant = to_opencode_variant(
             self._reasoning_effort,
@@ -118,7 +115,7 @@ class OpencodeRunner:
             structured_output=self._response_model is not None,
         )
 
-        async with _get_global_agent_semaphore(), self._semaphore:
+        async with _get_global_agent_semaphore():
             logger.debug(
                 "opencode agent start cwd=%s model=%s timeout=%.0fs retries=%d",
                 cwd,
@@ -160,6 +157,7 @@ class OpencodeRunner:
 
         if self._response_model is not None:
             self._validate_structured(result)
+        _flag_unpriced_budget(result, budget, opencode_model)
         return result
 
     def _validate_structured(self, result: OpencodeResult) -> None:
@@ -318,10 +316,13 @@ class OpencodeRunner:
         elapsed = int((time.monotonic() - start_time) * 1000)
         logger.error("All %d attempts exhausted. Last error: %s", attempts, last_error)
         return OpencodeResult(
-            text=str(last_error) or "opencode serve execution failed",
+            text="",
             is_error=True,
+            error=f"{type(last_error).__name__}: {last_error}",
             total_cost_usd=discarded.total_cost_usd if discarded is not None else None,
             subagent_cost_usd=discarded.subagent_cost_usd if discarded is not None else None,
+            usage=discarded.usage if discarded is not None else None,
+            subagent_usage=discarded.subagent_usage if discarded is not None else None,
             duration_ms=elapsed,  # measured from the first attempt, so it already spans them all
             subtype=RunSubtype.ERROR_SESSION_START,
         )
@@ -361,20 +362,39 @@ class OpencodeRunner:
         else:
             subtype = RunSubtype.SUCCESS
 
-        text = parsed.text or (parsed.error or subtype if is_error else parsed.text)
         return OpencodeResult(
-            text=text,
+            text=parsed.text,
             is_error=is_error,
+            error=parsed.error,
             total_cost_usd=parsed.cost_usd,
             # Subagent spend is part of the total, so it is unknown exactly when the total is.
             subagent_cost_usd=None if parsed.cost_usd is None else driver_result.subagent_cost_usd,
+            usage=parsed.usage,
+            subagent_usage=driver_result.subagent_usage,
             duration_ms=driver_result.duration_ms,
-            num_turns=parsed.num_turns or None,
+            num_turns=parsed.num_turns,
             structured_output=parsed.structured,
             subtype=subtype,
             finish=parsed.finish,
             wrap_up_reason=driver_result.wrap_up_reason,
         )
+
+
+def _flag_unpriced_budget(
+    result: OpencodeResult, budget: float | None, opencode_model: str
+) -> None:
+    """Flag and log a budgeted run whose model used tokens yet reported no cost."""
+    if budget is None or result.usage is None or not result.usage.any_spent:
+        return
+    if result.total_cost_usd is not None and result.total_cost_usd > 0:
+        return
+    result.budget_unenforced = True
+    logger.warning(
+        "run on %s used tokens but cost $0, so its $%.4f budget could not fire; declare the "
+        "model's price in its provider config",
+        opencode_model,
+        budget,
+    )
 
 
 def _retry_delay(attempt: int) -> float:

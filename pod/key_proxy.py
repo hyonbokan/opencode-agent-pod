@@ -7,8 +7,9 @@ holder of the real keys: it runs in the pod process, matches each request by its
 provider's header format, and streams the request on to the real upstream. A run can therefore use a
 model but can never read a key from its own environment.
 
-It binds 127.0.0.1 only, so it is never reachable off the host regardless of how the pod itself
-binds. Restricting where the shell can reach on the network is a separate, deploy-time concern.
+It binds ``AGENT_POD_KEY_PROXY_HOST`` (127.0.0.1 by default, which keeps it unreachable off the
+host however the pod itself binds). Restricting where the shell can reach on the network is a
+separate, deploy-time concern.
 """
 
 from __future__ import annotations
@@ -61,12 +62,8 @@ class ProviderRoute:
 
 
 def build_routes(env: Mapping[str, str]) -> dict[str, ProviderRoute]:
-    """Build the routing table: one entry per provider that has a real key, read from the environment.
-
-    A catalog provider is included only when a real key for it is present; a custom provider is routed
-    with bearer auth to the base URL it declared, which already carries any version segment. The
-    real key stays here and is never handed to the daemon.
-    """
+    """Route each catalog provider that has a real key, and every custom provider (keyed or not)
+    with bearer auth to its declared base URL."""
     routes: dict[str, ProviderRoute] = {}
     for seg, provider in CATALOG_PROVIDERS.items():
         key = provider.key(env)

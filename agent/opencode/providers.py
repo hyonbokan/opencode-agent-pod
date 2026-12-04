@@ -15,11 +15,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from agent.logger import logger
 from agent.models import ReasoningEffort
-from agent.opencode.catalog import Provider, get_provider_for_model, supports_xhigh_effort
+from agent.opencode.catalog import Provider, catalog_effort_levels, get_provider_for_model
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ CATALOG_PROVIDERS: dict[str, CatalogProvider] = {
 }
 
 # Env var carrying a JSON array of custom OpenAI-compatible providers (local vLLM etc.), e.g.
-#   AGENT_CUSTOM_PROVIDERS='[{"name":"vllm","base_url":"http://host:8000/v1","models":["llama-bgp"]}]'
+#   AGENT_CUSTOM_PROVIDERS='[{"name":"vllm","base_url":"http://host:8000/v1","models":["local-model"]}]'
 _CUSTOM_PROVIDERS_ENV = "AGENT_CUSTOM_PROVIDERS"
 
 # When this env var holds a running proxy's base URL, the daemon environment carries no real provider
@@ -81,6 +81,36 @@ _PROVIDER_KEY_VARS: tuple[str, ...] = tuple(
 _SERVICE_SETTINGS_PREFIX = "AGENT_POD_"
 
 
+class ModelCost(BaseModel):
+    """A model's price in USD per million tokens, which opencode bills each step at."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input: float
+    output: float
+    cache_read: float | None = None
+    cache_write: float | None = None
+
+
+class ModelLimit(BaseModel):
+    """A model's context window and largest output, in tokens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    context: int
+    output: int
+
+
+class CustomModel(BaseModel):
+    """One model a custom provider serves; without a cost opencode bills it at $0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    cost: ModelCost | None = None
+    limit: ModelLimit | None = None
+
+
 class CustomProvider(BaseModel):
     """A custom OpenAI-compatible provider the pod can address — a model served at an arbitrary
     ``/v1`` base URL (a local vLLM endpoint), outside opencode's models.dev catalog.
@@ -91,10 +121,17 @@ class CustomProvider(BaseModel):
 
     name: str
     base_url: str
-    models: list[str]
+    models: list[CustomModel]
     api_key: str | None = None
     api_key_env: str | None = None
     npm: str = "@ai-sdk/openai-compatible"
+
+    @field_validator("models", mode="before")
+    @classmethod
+    def _bare_ids_as_models(cls, models: Any) -> Any:
+        if not isinstance(models, list):
+            return models
+        return [{"id": m} if isinstance(m, str) else m for m in models]
 
     def key(self, env: Mapping[str, str]) -> str | None:
         """The key from ``api_key_env`` when that is set, else the literal ``api_key``."""
@@ -132,8 +169,25 @@ def _custom_provider_entry(
         "npm": provider.npm,
         "name": provider.name,
         "options": options,
-        "models": {model: {"name": model} for model in provider.models},
+        "models": {model.id: _custom_model_entry(model) for model in provider.models},
     }
+
+
+def _custom_model_entry(model: CustomModel) -> dict[str, Any]:
+    """opencode's config entry for one custom model, with its price and limits when declared."""
+    entry: dict[str, Any] = {"name": model.id}
+    if model.cost is not None:
+        entry["cost"] = model.cost.model_dump(exclude_none=True)
+    if model.limit is not None:
+        entry["limit"] = model.limit.model_dump()
+    return entry
+
+
+# Reasoning levels weakest first, as opencode's catalog names them. "none" switches reasoning off,
+# which no effort asks for, so it is never chosen.
+_EFFORT_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_HIGH_RANK = _EFFORT_ORDER.index("high")
+_FULL_EFFORT_PROVIDERS = frozenset({"anthropic", "openai"})
 
 
 _OPENAI_SNAPSHOT_DATE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
@@ -151,33 +205,43 @@ def _strip_openai_snapshot(provider: str, model_id: str) -> str:
 def to_opencode_variant(
     effort: ReasoningEffort | None, opencode_model: str, structured_output: bool = False
 ) -> str | None:
-    """Return the opencode ``--variant`` for a reasoning effort on a model, or None for the default.
+    """Return the opencode variant for a reasoning effort on a model, or None for the model default.
 
-    opencode selects reasoning effort through a per-model variant. Anthropic exposes only ``high``
-    and ``max``, so lower efforts have no distinct variant and run at the model default. OpenAI,
-    Google, and xAI expose ``low``/``medium``/``high`` directly, and MAX clamps to the strongest
-    effort the model accepts — ``xhigh`` on the OpenAI models that offer it, otherwise ``high`` —
-    because a variant a catalog model does not recognize is silently ignored rather than rejected.
-    Custom (non-catalog) providers get no variant: we don't know their effort support, and a strict
-    OpenAI-compatible endpoint may reject an unexpected parameter rather than ignore it. A
-    structured-output run on Anthropic gets no variant either, since thinking there can leave the
-    structured answer empty.
+    opencode names a catalog model's variants after the reasoning levels its catalog lists and
+    ignores a name the model lacks, so the effort is clamped to the strongest listed level at or
+    below it; a model listing none that low runs at its default. Anthropic and OpenAI get every
+    level, other catalog providers at most ``high``. Custom providers and structured-output runs on
+    Anthropic get no variant.
     """
     if effort is None:
         return None
     provider = provider_of(opencode_model)
     if provider not in CATALOG_PROVIDERS:
+        # Unknown effort support, and a strict OpenAI-compatible endpoint may reject the parameter.
         return None
-    if provider == "anthropic":
-        if structured_output:
-            return None
-        # opencode has no low/medium variants for Anthropic models
-        return {ReasoningEffort.HIGH: "high", ReasoningEffort.MAX: "max"}.get(effort)
-    if effort is ReasoningEffort.MAX:
-        if provider == "openai" and supports_xhigh_effort(model_id_of(opencode_model)):
-            return "xhigh"
-        return "high"
-    return effort.value
+    if provider == "anthropic" and structured_output:
+        # Structured output forces a tool call, which Anthropic rejects with thinking on.
+        return None
+    requested = effort.value
+    if provider not in _FULL_EFFORT_PROVIDERS and _EFFORT_ORDER.index(requested) > _HIGH_RANK:
+        # opencode fails a Google request asking for xhigh, so the rest stop at high.
+        requested = "high"
+    levels = catalog_effort_levels(provider, model_id_of(opencode_model))
+    usable = [
+        level
+        for level in levels
+        if level in _EFFORT_ORDER[1:]
+        and _EFFORT_ORDER.index(level) <= _EFFORT_ORDER.index(requested)
+    ]
+    if not usable:
+        logger.info(
+            "%s lists no reasoning level at or below %s (has %s); running at the model default",
+            opencode_model,
+            requested,
+            ", ".join(levels) or "none",
+        )
+        return None
+    return max(usable, key=_EFFORT_ORDER.index)
 
 
 def to_opencode_model(model: str) -> str:

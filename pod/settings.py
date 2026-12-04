@@ -46,6 +46,7 @@ class PodSettings:
 
 
 def _float_or_none(name: str) -> float | None:
+    # An empty value counts as unset, so env.example's blank `NAME=` lines mean "no limit".
     raw = os.getenv(name)
     return float(raw) if raw else None
 
@@ -63,6 +64,7 @@ def _csv(name: str) -> tuple[str, ...]:
 def load_settings() -> PodSettings:
     """Build settings from ``AGENT_POD_*`` environment variables."""
     return PodSettings(
+        # An empty token counts as unset, so a blank `AGENT_POD_TOKEN=` still fails closed.
         bearer_token=os.getenv("AGENT_POD_TOKEN") or None,
         max_budget_usd=_float_or_none("AGENT_POD_MAX_BUDGET_USD"),
         default_max_budget_usd=_float_or_none("AGENT_POD_DEFAULT_BUDGET_USD"),

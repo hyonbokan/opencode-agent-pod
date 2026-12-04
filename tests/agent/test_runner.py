@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from agent.errors import SessionStartError
-from agent.opencode.results import DriverResult, ParsedRun, SessionEnd, WrapUpReason
+from agent.opencode.results import DriverResult, ParsedRun, SessionEnd, TokenUsage, WrapUpReason
 from agent.runner import _WEDGE_CONTINUATION_NUDGE, _WEDGE_SPEND_CHARGE, OpencodeRunner
 
 
@@ -29,11 +29,14 @@ def _dr(
     wrap_up_reason=None,
     provider_failed=False,
     subagent_cost_usd=0.0,
+    usage=None,
+    subagent_usage=None,
 ) -> DriverResult:
     parsed = ParsedRun(
         text=text,
         structured=structured,
         cost_usd=cost_usd,
+        usage=usage,
         num_turns=num_turns,
         error=error,
         finish=finish,
@@ -48,6 +51,7 @@ def _dr(
         session_id=session_id,
         wrap_up_reason=wrap_up_reason,
         subagent_cost_usd=subagent_cost_usd,
+        subagent_usage=subagent_usage,
     )
 
 
@@ -200,6 +204,51 @@ async def test_budget_exceeded_is_terminal_error(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_engine_error_goes_to_error_field_not_text(tmp_path):
+    with _patch_serve(_dr(text="", error='{"name":"UnknownError"}', finish=None)):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.is_error is True
+    assert r.subtype == "error"
+    assert r.text == ""
+    assert r.error == '{"name":"UnknownError"}'
+
+
+@pytest.mark.asyncio
+async def test_error_without_a_message_leaves_text_and_error_empty(tmp_path):
+    # The subtype says why; it must not be passed off as the model's answer.
+    with _patch_serve(_dr(text="", end=SessionEnd.TIMED_OUT, num_turns=None)):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.subtype == "error_timeout"
+    assert r.text == ""
+    assert r.error is None
+    assert r.num_turns is None
+
+
+@pytest.mark.asyncio
+async def test_zero_observed_turns_stay_zero(tmp_path):
+    with _patch_serve(_dr(num_turns=0)):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.num_turns == 0
+
+
+@pytest.mark.asyncio
+async def test_session_start_failure_reports_the_exception_as_error(tmp_path):
+    with _patch_serve(side_effect=SessionStartError("daemon refused")):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.subtype == "error_session_start"
+    assert r.text == ""
+    assert r.error == "SessionStartError: daemon refused"
+
+
+@pytest.mark.asyncio
 async def test_turn_cap_is_not_an_error(tmp_path):
     # A turn cap is a designed ceiling, so the captured output stands and is_error stays False.
     # The aborted session never reaches a "stop" finish; the cap must classify first regardless.
@@ -255,13 +304,23 @@ async def test_reasoning_effort_maps_to_variant(tmp_path):
 
 @pytest.mark.asyncio
 async def test_no_variant_without_reasoning_effort(tmp_path):
-    # Default: no reasoning variant is passed, so the model runs at its default (behavior-neutral).
     capture: dict = {}
     with _patch_serve(capture=capture):
-        await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+        await OpencodeRunner(model="claude-sonnet-4-6", reasoning_effort=None, max_retries=0).run(
             user_message="x", cwd=str(tmp_path)
         )
     assert capture["variant"] is None
+
+
+@pytest.mark.asyncio
+async def test_default_effort_reaches_claude_as_medium(tmp_path):
+    # Claude used to get no variant below high, so the default effort silently ran at the model's.
+    capture: dict = {}
+    with _patch_serve(capture=capture):
+        await OpencodeRunner(model="claude-sonnet-5-5", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert capture["variant"] == "medium"
 
 
 @pytest.mark.asyncio
@@ -987,3 +1046,112 @@ async def test_a_first_try_success_sends_no_retry_notice(tmp_path):
             user_message="x", cwd=str(tmp_path), event_sink=events.append
         )
     assert events == []
+
+
+def _usage(**counts: int) -> TokenUsage:
+    return TokenUsage(**counts)
+
+
+@pytest.mark.asyncio
+async def test_token_usage_is_reported_and_summed_across_a_wedge(tmp_path):
+    patcher, _daemon, _recycle, _calls = _patch_serve_wedging(
+        [
+            _dr(
+                text="",
+                usage=_usage(input=100, output=10, cache_read=5, total=115),
+                subagent_usage=_usage(input=40, output=4, total=44),
+                end=SessionEnd.WEDGED,
+                session_id="sess-1",
+            ),
+            # Even a session-total cost leaves the tokens per attempt, so both are added.
+            _dr(
+                text="ok",
+                usage=_usage(input=20, output=2, reasoning=1, total=23),
+                cost_is_session_total=True,
+            ),
+        ]
+    )
+    with patcher, patch("agent.runner.asyncio.sleep", new_callable=AsyncMock):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=1).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.usage == _usage(input=120, output=12, reasoning=1, cache_read=5, total=138)
+    assert r.subagent_usage == _usage(input=40, output=4, total=44)
+
+
+@pytest.mark.asyncio
+async def test_token_usage_is_summed_across_an_incomplete_retry(tmp_path):
+    patcher, _calls = _patch_serve_sequence(
+        [
+            _dr(text="cut", finish="length", usage=_usage(input=7, output=3, total=10)),
+            _dr(text="done", usage=_usage(input=5, output=2, total=7)),
+        ]
+    )
+    with patcher:
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.usage == _usage(input=12, output=5, total=17)
+
+
+@pytest.mark.asyncio
+async def test_token_usage_survives_a_retry_that_never_starts(tmp_path):
+    calls = {"n": 0}
+
+    async def fake_run_session(_server, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _dr(
+                text="", usage=_usage(input=9, total=9), end=SessionEnd.WEDGED, session_id="s1"
+            )
+        raise SessionStartError("session create failed")
+
+    patcher = patch.multiple(
+        "agent.runner",
+        get_opencode_daemon=AsyncMock(return_value=_FakeDaemon()),
+        run_session=fake_run_session,
+        recycle_opencode_daemon=AsyncMock(),
+    )
+    with patcher, patch("agent.runner.asyncio.sleep", new_callable=AsyncMock):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=1).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.subtype == "error_session_start"
+    assert r.usage == _usage(input=9, total=9)
+
+
+@pytest.mark.asyncio
+async def test_unobserved_steps_leave_usage_unknown(tmp_path):
+    with _patch_serve(_dr(usage=None)):
+        r = await OpencodeRunner(model="claude-sonnet-4-6", max_retries=0).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.usage is None
+    assert r.budget_unenforced is False
+
+
+@pytest.mark.asyncio
+async def test_budgeted_run_on_an_unpriced_model_is_flagged(tmp_path, caplog):
+    with _patch_serve(_dr(cost_usd=0.0, usage=_usage(input=50, output=5, total=55))):
+        r = await OpencodeRunner(model="vllm/local-model", max_retries=0, max_budget_usd=0.5).run(
+            user_message="x", cwd=str(tmp_path)
+        )
+    assert r.budget_unenforced is True
+    assert "budget could not fire" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "budget,cost,usage",
+    [
+        (None, 0.0, _usage(input=50, total=50)),  # no budget to enforce
+        (0.5, 0.01, _usage(input=50, total=50)),  # priced, so the budget works
+        (0.5, 0.0, _usage(input=0, output=0, total=0)),  # nothing was spent at all
+    ],
+)
+@pytest.mark.asyncio
+async def test_priced_or_unbudgeted_runs_are_not_flagged(tmp_path, budget, cost, usage):
+    with _patch_serve(_dr(cost_usd=cost, usage=usage)):
+        r = await OpencodeRunner(
+            model="vllm/local-model", max_retries=0, max_budget_usd=budget
+        ).run(user_message="x", cwd=str(tmp_path))
+    assert r.budget_unenforced is False

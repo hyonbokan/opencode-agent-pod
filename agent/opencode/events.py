@@ -129,8 +129,9 @@ class EventConsumer:
                     backoff = _RECONNECT_BACKOFF_START
                     async for line in resp.aiter_lines():
                         self._dispatch(line)
-            except (httpx.HTTPError, RuntimeError):
-                pass  # fall through to reconnect
+            except (httpx.HTTPError, RuntimeError) as e:
+                # Falls through to reconnect below.
+                logger.debug("opencode event stream error: %s: %s", type(e).__name__, e)
             finally:
                 self._connected.clear()
             if self._stopping:
@@ -145,10 +146,12 @@ class EventConsumer:
         try:
             event = json.loads(line[5:].strip())
         except json.JSONDecodeError:
+            logger.debug("opencode event skipped: not JSON: %.200s", line)
             return
         # A non-object payload (e.g. a bare "ping") has no session to route to and would crash the
         # shared reader; skip it.
         if not isinstance(event, dict):
+            logger.debug("opencode event skipped: not an object: %.200s", line)
             return
         # This reader enforces every run's caps, so an event that can't be routed or folded in is
         # dropped loudly rather than allowed to end the stream.

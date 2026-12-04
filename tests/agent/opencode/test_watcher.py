@@ -367,3 +367,46 @@ def test_subagent_parts_never_reach_the_live_sink():
     w.process(_pev({"type": "text", "id": "t1", "text": "answer", "messageID": "m1"}))
 
     assert events == [{"kind": "token", "text": "answer"}]
+
+
+def _tokens(input: int, output: int, reasoning: int = 0, read: int = 0, write: int = 0) -> dict:
+    total = input + output + read + write
+    return {
+        "input": input,
+        "output": output,
+        "reasoning": reasoning,
+        "total": total,
+        "cache": {"read": read, "write": write},
+    }
+
+
+def test_watcher_sums_step_tokens_and_splits_out_subagents():
+    w = SessionWatcher("s", max_budget_usd=None, max_turns=None)
+    assert w.usage is None  # nothing seen yet is unknown, not zero
+    root = {
+        **_step("s", 0.01)["properties"]["part"],
+        "tokens": _tokens(100, 20, 5, read=40, write=8),
+    }
+    child = {**_step("child", 0.02)["properties"]["part"], "tokens": _tokens(30, 6, read=2)}
+    w.process(_part_event("s", root))
+    w.process(_part_event("child", child))
+    assert w.usage is not None and w.subagent_usage is not None
+    assert w.usage.model_dump() == {
+        "input": 130,
+        "output": 26,
+        "reasoning": 5,
+        "cache_read": 42,
+        "cache_write": 8,
+        "total": 206,
+    }
+    assert w.subagent_usage.input == 30 and w.subagent_usage.total == 38
+
+
+def test_watcher_keeps_usage_unknown_for_steps_without_tokens():
+    w = SessionWatcher("s", max_budget_usd=None, max_turns=None)
+    w.process(_step("s", 0.01))
+    assert w.saw_steps and w.usage is None
+    malformed = {**_step("s", 0.01)["properties"]["part"], "tokens": {"input": "many", "cache": 3}}
+    w.process(_part_event("s", malformed))
+    assert w.usage is not None
+    assert w.usage.input is None and w.usage.cache_read is None  # unreadable counts stay unknown

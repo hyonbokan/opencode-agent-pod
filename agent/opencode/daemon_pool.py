@@ -1,12 +1,9 @@
-"""A process-wide pool of ``opencode serve`` daemons, one per project directory.
+"""A process-wide pool of ``opencode serve`` daemons, one per working directory.
 
-A daemon is pinned to the directory it launches in, so a run's agents — all in the same project
-directory — share one daemon, started on first use with the MCP server registered once. Daemons
-live for the process lifetime and are stopped together at shutdown; a pod runs one project, so in
-practice this holds a single daemon.
-
-The pool exists because the runner is built per agent while the daemon must be shared: keying on the
-working directory lets any runner reach the right daemon without threading it through the runner.
+A daemon is pinned to the directory it launches in, so it is keyed on that directory, started on
+first use with every configured MCP server registered, and stopped when its directory is reaped or
+at shutdown. The pod gives each request its own ephemeral directory, so it holds one daemon per
+in-flight run.
 """
 
 from __future__ import annotations
