@@ -83,7 +83,7 @@ flowchart TB
         PROXY["key-injecting proxy<br/>(holds real keys)"]
     end
 
-    PROVIDER["model providers<br/>Anthropic · OpenAI · custom vLLM"]
+    PROVIDER["model providers<br/>Anthropic · OpenAI · Google · custom vLLM"]
 
     C1 -- "POST task + workspace ref" --> API
     API --> RUN --> daemon
@@ -131,7 +131,7 @@ sequenceDiagram
 
 ```jsonc
 {
-  "model":            "anthropic/claude-haiku-4-5-20251001", // or a custom OpenAI-compatible id
+  "model":            "anthropic/claude-haiku-5-5", // or a custom OpenAI-compatible id
   "system_prompt":    "…",                                   // optional
   "prompt":           "…",                                   // the task
   "tools":            ["Read", "Bash", "Write"],             // built-in tool names or <server>_<tool> MCP ids (empty = plain inference)
@@ -238,7 +238,7 @@ Smoke test:
 ```bash
 curl -N -X POST http://localhost:8080/agent/run \
   -H "Authorization: Bearer $AGENT_POD_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model": "anthropic/claude-haiku-4-5-20251001", "prompt": "Say hello."}'
+  -d '{"model": "anthropic/claude-haiku-5-5", "prompt": "Say hello."}'
 ```
 
 ## Integrate with your service
@@ -292,7 +292,7 @@ result = run_agent(
     "http://localhost:8080",
     "<AGENT_POD_TOKEN>",
     {
-        "model": "anthropic/claude-haiku-4-5-20251001",
+        "model": "anthropic/claude-haiku-5-5",
         "prompt": "List the Python files in the workspace and say what each one does.",
         "tools": ["Read", "Glob", "Grep"],
         "workspace": {"source": "https://storage.example.com/presigned/run-42.tgz"},
@@ -345,6 +345,13 @@ Plus:
   A model may be an object that declares its price (USD per million tokens) and limits:
   `{"id":"local-model","cost":{"input":0.5,"output":1.5,"cache_read":0.05},"limit":{"context":128000,"output":16000}}`.
   Without a `cost` the model runs at $0, so `max_budget_usd` cannot stop it (`budget_unenforced`).
+  `reasoning_efforts` (e.g. `["low","medium","high"]`) lists the levels the endpoint accepts as
+  `reasoning_effort`; a run's `reasoning_effort` is clamped to the strongest declared level at or
+  below it. Without it the model runs at its default effort.
+  A LiteLLM proxy is a custom provider pointed at its OpenAI-compatible route; the model id is the
+  proxy's `model_name`:
+  `[{"name":"litellm","base_url":"https://litellm.example.com/v1","api_key_env":"LITELLM_API_KEY","models":[{"id":"gemini-4-hydrogen","cost":{"input":1.5,"output":7.5},"reasoning_efforts":["low","medium","high"]}]}]`,
+  then run `"model": "litellm/gemini-4-hydrogen"`.
 - `OPENCODE_MODELS_PATH`: opencode's model catalog, read for each model's reasoning levels. Unset,
   it is `~/.cache/opencode/models.json`, written by opencode on its first run. The Docker image
   bundles a snapshot.

@@ -109,6 +109,8 @@ class CustomModel(BaseModel):
     id: str
     cost: ModelCost | None = None
     limit: ModelLimit | None = None
+    # Levels the endpoint accepts as ``reasoning_effort``; with none a run uses the model default.
+    reasoning_efforts: list[ReasoningEffort] = []
 
 
 class CustomProvider(BaseModel):
@@ -180,6 +182,11 @@ def _custom_model_entry(model: CustomModel) -> dict[str, Any]:
         entry["cost"] = model.cost.model_dump(exclude_none=True)
     if model.limit is not None:
         entry["limit"] = model.limit.model_dump()
+    if model.reasoning_efforts:
+        entry["reasoning"] = True
+        entry["variants"] = {
+            level.value: {"reasoningEffort": level.value} for level in model.reasoning_efforts
+        }
     return entry
 
 
@@ -210,15 +217,17 @@ def to_opencode_variant(
     opencode names a catalog model's variants after the reasoning levels its catalog lists and
     ignores a name the model lacks, so the effort is clamped to the strongest listed level at or
     below it; a model listing none that low runs at its default. Anthropic and OpenAI get every
-    level, other catalog providers at most ``high``. Custom providers and structured-output runs on
-    Anthropic get no variant.
+    level, other catalog providers at most ``high``. A custom provider's model is clamped to the
+    levels it declares in AGENT_CUSTOM_PROVIDERS and gets no variant if it declares none.
+    Structured-output runs on Anthropic get no variant.
     """
     if effort is None:
         return None
     provider = provider_of(opencode_model)
     if provider not in CATALOG_PROVIDERS:
-        # Unknown effort support, and a strict OpenAI-compatible endpoint may reject the parameter.
-        return None
+        # Only declared levels: a strict OpenAI-compatible endpoint may reject an unexpected one.
+        levels = _declared_effort_levels(provider, model_id_of(opencode_model))
+        return _strongest_level_at_or_below(effort.value, levels, opencode_model)
     if provider == "anthropic" and structured_output:
         # Structured output forces a tool call, which Anthropic rejects with thinking on.
         return None
@@ -227,6 +236,24 @@ def to_opencode_variant(
         # opencode fails a Google request asking for xhigh, so the rest stop at high.
         requested = "high"
     levels = catalog_effort_levels(provider, model_id_of(opencode_model))
+    return _strongest_level_at_or_below(requested, levels, opencode_model)
+
+
+def _declared_effort_levels(provider: str, model_id: str) -> tuple[str, ...]:
+    """The reasoning levels a custom provider's model declares, empty if it declares none."""
+    for custom in load_custom_providers(os.environ):
+        if custom.name != provider:
+            continue
+        for model in custom.models:
+            if model.id == model_id:
+                return tuple(level.value for level in model.reasoning_efforts)
+    return ()
+
+
+def _strongest_level_at_or_below(
+    requested: str, levels: tuple[str, ...], opencode_model: str
+) -> str | None:
+    """The strongest of a model's reasoning levels not above the requested one, or None."""
     usable = [
         level
         for level in levels

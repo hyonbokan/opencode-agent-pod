@@ -39,15 +39,14 @@ from agent.opencode.providers import (
     [
         # Bare id -> provider resolved from the registry, mapped to opencode's segment. Gemini
         # and Grok exercise the segment remap (enum says gemini/grok, opencode wants google/xai).
-        (AnthropicModels.CLAUDE_SONNET_4_6, f"anthropic/{AnthropicModels.CLAUDE_SONNET_4_6}"),
-        (GeminiModels.GEMINI_3_1_PRO, f"google/{GeminiModels.GEMINI_3_1_PRO}"),
-        (GrokModels.GROK_4_1_FAST_REASONING, f"xai/{GrokModels.GROK_4_1_FAST_REASONING}"),
+        (AnthropicModels.CLAUDE_SONNET_5_5, f"anthropic/{AnthropicModels.CLAUDE_SONNET_5_5}"),
+        (GeminiModels.GEMINI_4_HYDROGEN, f"google/{GeminiModels.GEMINI_4_HYDROGEN}"),
+        (GrokModels.GROK_4_7, f"xai/{GrokModels.GROK_4_7}"),
+        (OpenAIModels.GPT_6_2_SOL, "openai/gpt-6.2-sol"),
         # OpenAI dated snapshots are stripped to the base id opencode's registry knows.
-        (OpenAIModels.GPT_5_NANO, "openai/gpt-5-nano"),
-        (OpenAIModels.GPT_5_5, "openai/gpt-5.5"),
         ("gpt-5.4-mini-2026-03-17", "openai/gpt-5.4-mini"),
         # Anthropic's compact -YYYYMMDD date is a different shape: left intact (registered as-is).
-        (AnthropicModels.CLAUDE_HAIKU_4_5, f"anthropic/{AnthropicModels.CLAUDE_HAIKU_4_5}"),
+        ("claude-haiku-4-5-20251001", "anthropic/claude-haiku-4-5-20251001"),
         # Already-qualified ids pass through untouched (the escape hatch for unlisted models).
         ("anthropic/claude-haiku-4-5", "anthropic/claude-haiku-4-5"),
         ("openrouter/some-new-model", "openrouter/some-new-model"),
@@ -138,8 +137,8 @@ def test_build_daemon_env_prefers_direct_key_and_invents_nothing():
         # No effort requested -> no variant, on any provider.
         (None, "openai/gpt-5-nano", None),
         (None, "anthropic/claude-haiku-4-5", None),
-        # Custom (non-catalog) providers get no variant regardless of effort — we don't know their
-        # effort support, and a strict OpenAI-compatible endpoint may reject an unexpected param.
+        # A custom (non-catalog) provider that declares no reasoning levels gets no variant: a
+        # strict OpenAI-compatible endpoint may reject an unexpected param.
         (ReasoningEffort.MEDIUM, "vllm/local-model", None),
         (ReasoningEffort.MAX, "vllm/local-model", None),
     ],
@@ -482,3 +481,68 @@ def test_proxied_custom_models_keep_their_cost():
     )
     entry = json.loads(env["OPENCODE_CONFIG_CONTENT"])["provider"]["vllm"]
     assert entry["models"]["m"]["cost"] == {"input": 1.0, "output": 2.0}
+
+
+def test_custom_model_declares_reasoning_variants():
+    providers = load_custom_providers(
+        {
+            "AGENT_CUSTOM_PROVIDERS": json.dumps(
+                [
+                    {
+                        "name": "litellm",
+                        "base_url": "http://h:4000/v1",
+                        "models": [{"id": "m", "reasoning_efforts": ["low", "high"]}],
+                    }
+                ]
+            )
+        }
+    )
+    config = build_provider_config(providers, {})
+    assert config is not None
+    assert config["provider"]["litellm"]["models"]["m"] == {
+        "name": "m",
+        "reasoning": True,
+        "variants": {"low": {"reasoningEffort": "low"}, "high": {"reasoningEffort": "high"}},
+    }
+
+
+def test_custom_model_rejects_an_unknown_reasoning_level():
+    with pytest.raises(ValueError):
+        CustomProvider.model_validate(
+            {
+                "name": "litellm",
+                "base_url": "http://h:4000/v1",
+                "models": [{"id": "m", "reasoning_efforts": ["extreme"]}],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "effort,model,expected",
+    [
+        # Clamped to the strongest declared level at or below the request.
+        (ReasoningEffort.LOW, "litellm/reasoner", "low"),
+        (ReasoningEffort.MEDIUM, "litellm/reasoner", "low"),
+        (ReasoningEffort.HIGH, "litellm/reasoner", "high"),
+        (ReasoningEffort.MAX, "litellm/reasoner", "high"),
+        # A model declaring no levels, or one not declared at all, runs at its default.
+        (ReasoningEffort.HIGH, "litellm/plain", None),
+        (ReasoningEffort.HIGH, "litellm/undeclared", None),
+        (ReasoningEffort.HIGH, "other/reasoner", None),
+    ],
+)
+def test_custom_model_variant_follows_declared_levels(monkeypatch, effort, model, expected):
+    monkeypatch.setenv(
+        "AGENT_CUSTOM_PROVIDERS",
+        json.dumps(
+            [
+                {
+                    "name": "litellm",
+                    "base_url": "http://h:4000/v1",
+                    "models": [{"id": "reasoner", "reasoning_efforts": ["low", "high"]}, "plain"],
+                }
+            ]
+        ),
+    )
+    assert to_opencode_variant(effort, model) == expected
+    assert to_opencode_variant(effort, model, structured_output=True) == expected
