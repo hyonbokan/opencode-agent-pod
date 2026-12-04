@@ -345,6 +345,13 @@ Plus:
   A model may be an object that declares its price (USD per million tokens) and limits:
   `{"id":"local-model","cost":{"input":0.5,"output":1.5,"cache_read":0.05},"limit":{"context":128000,"output":16000}}`.
   Without a `cost` the model runs at $0, so `max_budget_usd` cannot stop it (`budget_unenforced`).
+  `reasoning_efforts` (e.g. `["low","medium","high"]`) lists the levels the endpoint accepts as
+  `reasoning_effort`; a run's `reasoning_effort` is clamped to the strongest declared level at or
+  below it. Without it the model runs at its default effort.
+  A LiteLLM proxy is a custom provider pointed at its OpenAI-compatible route; the model id is the
+  proxy's `model_name`:
+  `[{"name":"litellm","base_url":"https://litellm.example.com/v1","api_key_env":"LITELLM_API_KEY","models":[{"id":"gemini-4-hydrogen","cost":{"input":1.5,"output":7.5},"reasoning_efforts":["low","medium","high"]}]}]`,
+  then run `"model": "litellm/gemini-4-hydrogen"`.
 - `OPENCODE_MODELS_PATH`: opencode's model catalog, read for each model's reasoning levels. Unset,
   it is `~/.cache/opencode/models.json`, written by opencode on its first run. The Docker image
   bundles a snapshot.
