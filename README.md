@@ -83,7 +83,7 @@ flowchart TB
         PROXY["key-injecting proxy<br/>(holds real keys)"]
     end
 
-    PROVIDER["model providers<br/>Anthropic · OpenAI · custom vLLM"]
+    PROVIDER["model providers<br/>Anthropic · OpenAI · Google · custom vLLM"]
 
     C1 -- "POST task + workspace ref" --> API
     API --> RUN --> daemon
@@ -131,7 +131,7 @@ sequenceDiagram
 
 ```jsonc
 {
-  "model":            "anthropic/claude-haiku-4-5-20251001", // or a custom OpenAI-compatible id
+  "model":            "anthropic/claude-haiku-5-5", // or a custom OpenAI-compatible id
   "system_prompt":    "…",                                   // optional
   "prompt":           "…",                                   // the task
   "tools":            ["Read", "Bash", "Write"],             // built-in tool names or <server>_<tool> MCP ids (empty = plain inference)
@@ -238,7 +238,7 @@ Smoke test:
 ```bash
 curl -N -X POST http://localhost:8080/agent/run \
   -H "Authorization: Bearer $AGENT_POD_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model": "anthropic/claude-haiku-4-5-20251001", "prompt": "Say hello."}'
+  -d '{"model": "anthropic/claude-haiku-5-5", "prompt": "Say hello."}'
 ```
 
 ## Integrate with your service
@@ -292,7 +292,7 @@ result = run_agent(
     "http://localhost:8080",
     "<AGENT_POD_TOKEN>",
     {
-        "model": "anthropic/claude-haiku-4-5-20251001",
+        "model": "anthropic/claude-haiku-5-5",
         "prompt": "List the Python files in the workspace and say what each one does.",
         "tools": ["Read", "Glob", "Grep"],
         "workspace": {"source": "https://storage.example.com/presigned/run-42.tgz"},

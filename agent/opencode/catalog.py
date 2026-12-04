@@ -22,63 +22,36 @@ class Provider(StrEnum):
 class OpenAIModels:
     """OpenAI model name constants."""
 
-    O3_MINI = "o3-mini"
-    O3 = "o3-2025-04-16"
-    O3_PRO = "o3-pro-2025-06-10"
-    O4_MINI = "o4-mini-2025-04-16"
-    GPT_4_1 = "gpt-4.1-2025-04-14"
-    GPT_4_1_MINI = "gpt-4.1-mini-2025-04-14"
-    GPT_4_1_NANO = "gpt-4.1-nano-2025-04-14"
-    GPT_5 = "gpt-5-2025-08-07"
-    GPT_5_MINI = "gpt-5-mini-2025-08-07"
-    GPT_5_NANO = "gpt-5-nano-2025-08-07"
-    GPT_5_1 = "gpt-5.1-2025-11-13"
-    GPT_5_2 = "gpt-5.2-2025-12-11"
-    GPT_5_4 = "gpt-5.4-2026-03-05"
-    GPT_5_4_MINI = "gpt-5.4-mini-2026-03-17"
-    GPT_5_4_NANO = "gpt-5.4-nano-2026-03-17"
-    GPT_5_5 = "gpt-5.5-2026-04-23"
+    GPT_6_2_ASTRA = "gpt-6.2-astra"
+    GPT_6_2_SOL = "gpt-6.2-sol"
+    GPT_6_1_TERRA = "gpt-6.1-terra"
+    GPT_6_LUNA = "gpt-6-luna"
 
 
 # https://docs.anthropic.com/en/docs/about-claude/models/overview
 class AnthropicModels:
     """Anthropic model name constants."""
 
-    CLAUDE_SONNET_4 = "claude-sonnet-4-20250514"
-    CLAUDE_SONNET_4_5 = "claude-sonnet-4-5"
-    CLAUDE_OPUS_4 = "claude-opus-4-20250514"
-    CLAUDE_OPUS_4_1 = "claude-opus-4-1-20250805"
-    CLAUDE_HAIKU_4_5 = "claude-haiku-4-5-20251001"
-    CLAUDE_OPUS_4_5 = "claude-opus-4-5-20251101"
-    CLAUDE_SONNET_4_6 = "claude-sonnet-4-6"
-    CLAUDE_OPUS_4_6 = "claude-opus-4-6"
-    CLAUDE_OPUS_4_7 = "claude-opus-4-7"
-    CLAUDE_OPUS_4_8 = "claude-opus-4-8"
-    CLAUDE_SONNET_5 = "claude-sonnet-5"
-    CLAUDE_HAIKU_5_5 = "claude-haiku-5-5"
-    CLAUDE_SONNET_5_5 = "claude-sonnet-5-5"
     CLAUDE_OPUS_5_5 = "claude-opus-5-5"
+    CLAUDE_SONNET_5_5 = "claude-sonnet-5-5"
+    CLAUDE_HAIKU_5_5 = "claude-haiku-5-5"
 
 
 # https://ai.google.dev/gemini-api/docs/models
 class GeminiModels:
     """Google Gemini model name constants."""
 
-    GEMINI_2_5_FLASH = "gemini-2.5-flash"
-    GEMINI_2_5_PRO = "gemini-2.5-pro"
-    GEMINI_3_FLASH = "gemini-3-flash-preview"  # Preview
-    GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
-    GEMINI_3_1_PRO = "gemini-3.1-pro-preview"  # Preview
-    GEMINI_3_5_FLASH = "gemini-3.5-flash"
+    GEMINI_4_CARBON = "gemini-4-carbon"
+    GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_3_8_FLASH = "gemini-3.8-flash"
 
 
 # https://docs.x.ai/docs/models
 class GrokModels:
     """xAI Grok model name constants."""
 
-    GROK_4 = "grok-4-0709"
-    GROK_4_1_FAST_REASONING = "grok-4-1-fast-reasoning"
-    GROK_4_1_FAST_NON_REASONING = "grok-4-1-fast-non-reasoning"
+    GROK_4_7 = "grok-4.7"
 
 
 def _get_model_constants(cls: type) -> list[str]:

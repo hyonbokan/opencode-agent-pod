@@ -39,15 +39,14 @@ from agent.opencode.providers import (
     [
         # Bare id -> provider resolved from the registry, mapped to opencode's segment. Gemini
         # and Grok exercise the segment remap (enum says gemini/grok, opencode wants google/xai).
-        (AnthropicModels.CLAUDE_SONNET_4_6, f"anthropic/{AnthropicModels.CLAUDE_SONNET_4_6}"),
-        (GeminiModels.GEMINI_3_1_PRO, f"google/{GeminiModels.GEMINI_3_1_PRO}"),
-        (GrokModels.GROK_4_1_FAST_REASONING, f"xai/{GrokModels.GROK_4_1_FAST_REASONING}"),
+        (AnthropicModels.CLAUDE_SONNET_5_5, f"anthropic/{AnthropicModels.CLAUDE_SONNET_5_5}"),
+        (GeminiModels.GEMINI_4_HYDROGEN, f"google/{GeminiModels.GEMINI_4_HYDROGEN}"),
+        (GrokModels.GROK_4_7, f"xai/{GrokModels.GROK_4_7}"),
+        (OpenAIModels.GPT_6_2_SOL, "openai/gpt-6.2-sol"),
         # OpenAI dated snapshots are stripped to the base id opencode's registry knows.
-        (OpenAIModels.GPT_5_NANO, "openai/gpt-5-nano"),
-        (OpenAIModels.GPT_5_5, "openai/gpt-5.5"),
         ("gpt-5.4-mini-2026-03-17", "openai/gpt-5.4-mini"),
         # Anthropic's compact -YYYYMMDD date is a different shape: left intact (registered as-is).
-        (AnthropicModels.CLAUDE_HAIKU_4_5, f"anthropic/{AnthropicModels.CLAUDE_HAIKU_4_5}"),
+        ("claude-haiku-4-5-20251001", "anthropic/claude-haiku-4-5-20251001"),
         # Already-qualified ids pass through untouched (the escape hatch for unlisted models).
         ("anthropic/claude-haiku-4-5", "anthropic/claude-haiku-4-5"),
         ("openrouter/some-new-model", "openrouter/some-new-model"),

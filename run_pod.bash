@@ -71,4 +71,4 @@ echo
 echo "Smoke test:"
 echo "  curl -N -X POST http://localhost:$POD_PORT/agent/run \\"
 echo "    -H \"Authorization: Bearer \$AGENT_POD_TOKEN\" -H 'Content-Type: application/json' \\"
-echo "    -d '{\"model\": \"anthropic/claude-haiku-4-5-20251001\", \"prompt\": \"Say hello.\"}'"
+echo "    -d '{\"model\": \"anthropic/claude-haiku-5-5\", \"prompt\": \"Say hello.\"}'"
